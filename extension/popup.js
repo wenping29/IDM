@@ -22,12 +22,15 @@ const el = (id) => document.getElementById(id);
 
 let activeTab = null;
 let scanned = [];
+let grabMatches = [];
 let busy = false;
 
 init();
 
 async function init() {
   el('submitBtn').addEventListener('click', onSingleSubmit);
+  el('grabBtn').addEventListener('click', onGrab);
+  el('grabDownload').addEventListener('click', onGrabDownload);
   el('scanBtn').addEventListener('click', onScan);
   el('selectAll').addEventListener('click', toggleAll);
   el('sendSelected').addEventListener('click', onSendSelected);
@@ -107,6 +110,95 @@ async function guard(action) {
   } finally {
     busy = false;
     el('submitBtn').disabled = false;
+  }
+}
+
+async function onGrab() {
+  const startUrl = el('urlInput').value.trim();
+  if (!startUrl) {
+    el('urlInput').focus();
+    return;
+  }
+
+  // 规则默认给一组常见数据格式；空格也当分隔符，方便直接粘贴。
+  const patterns = (el('grabPattern').value || '*.tif,*.zip')
+    .split(/[,;\s]+/)
+    .filter(Boolean);
+
+  const depth = Math.max(0, Math.min(6, Number(el('grabDepth').value) || 0));
+  const button = el('grabBtn');
+
+  button.disabled = true;
+  el('grabDownload').disabled = true;
+  el('grabSummary').textContent = '扫描中…';
+
+  try {
+    const result = await grabFetch('/api/grab', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ startUrl, patterns, maxDepth: depth })
+    });
+
+    grabMatches = result.matches || [];
+    const stats = result.stats || {};
+
+    const parts = [`扫描 ${stats.pages || 0} 页`, `匹配 ${grabMatches.length} 个`];
+    if (stats.truncated) parts.push('已达上限');
+    if (stats.errors) parts.push(`失败 ${stats.errors}`);
+
+    el('grabSummary').textContent = parts.join(' · ');
+    el('grabDownload').disabled = grabMatches.length === 0;
+    setConnected(true);
+  } catch (error) {
+    el('grabSummary').textContent = '抓取失败：' + String(error?.message || error);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function onGrabDownload() {
+  if (grabMatches.length === 0) return;
+
+  const button = el('grabDownload');
+  button.disabled = true;
+  el('grabSummary').textContent = `提交 ${grabMatches.length} 个任务…`;
+
+  try {
+    const result = await fetchJson('/api/downloads/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ urls: grabMatches.map((item) => item.url) })
+    });
+
+    el('grabSummary').textContent = `已受理 ${result.accepted} 个任务`;
+    await refreshJobs();
+  } catch (error) {
+    el('grabSummary').textContent = '提交失败：' + String(error?.message || error);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+// 抓取要跑几十秒（逐页解析），不能用普通请求的 4 秒超时。
+async function grabFetch(path, options) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 90000);
+
+  try {
+    const response = await fetch(API + path, {
+      cache: 'no-store',
+      signal: controller.signal,
+      ...options
+    });
+
+    if (!response.ok) {
+      const detail = await response.text().catch(() => '');
+      throw new Error(`HTTP ${response.status} ${detail.slice(0, 140)}`);
+    }
+
+    return await response.json();
+  } finally {
+    clearTimeout(timer);
   }
 }
 

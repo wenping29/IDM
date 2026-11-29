@@ -42,6 +42,9 @@ public sealed class JobRegistry : IAsyncDisposable
     /// <summary>任务级并发闸门。每个任务内部还有 MaxConnections 条连接。</summary>
     private readonly SemaphoreSlim _slots;
 
+    /// <summary>单次批量提交的上限，防止一次误操作塞进上万个任务。</summary>
+    private const int MaxBatchSize = 500;
+
     private int _stopped;
 
     public JobRegistry(DownloadEngine engine, IProgressStore store, IdmOptions options)
@@ -139,6 +142,81 @@ public sealed class JobRegistry : IAsyncDisposable
 
     public JobRuntime? Get(string id) => _jobs.TryGetValue(id, out var runtime) ? runtime : null;
 
+    /// <summary>
+    /// 批量入队：立刻返回受理数量，实际的探测与入队在后台顺序进行。
+    /// 每个任务入队前都要探测远端（拿长度与 Range 支持），几百个串起来会让这个 HTTP 请求挂上几分钟。
+    /// </summary>
+    public int ScheduleBatch(IReadOnlyList<string> urls, string? directory)
+    {
+        var targets = urls
+            .Where(url => Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+                          (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+            .Select(url => url.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(MaxBatchSize)
+            .ToArray();
+
+        if (targets.Length == 0) return 0;
+
+        // 批内去重目标路径：200 个 URL 可能解析出同一个文件名（?page=1、?page=2 这种），
+        // 平铺到同一目录就会多个任务抢同一个文件，最终 IOException。跨批次不去重，
+        // 那是同一任务的续传语义，改名反而把断点弄丢。
+        var usedTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        _ = Task.Run(async () =>
+        {
+            foreach (var url in targets)
+            {
+                if (Volatile.Read(ref _stopped) != 0) return;
+
+                try
+                {
+                    var target = directory is null ? null : TargetFor(directory, url, usedTargets);
+                    await SubmitAsync(url, target, null, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // 单个 URL 探测失败（404 / 超时）不该中断整批。
+                }
+            }
+        }, CancellationToken.None);
+
+        return targets.Length;
+    }
+
+    /// <summary>把 URL 落到目录下，只保留文件名 —— 抓取场景的目录结构已由调用方决定。</summary>
+    private static string TargetFor(string directory, string url, ISet<string> used)
+    {
+        var name = Path.GetFileName(new Uri(url).AbsolutePath);
+        if (string.IsNullOrEmpty(name)) name = Guid.NewGuid().ToString("N") + ".bin";
+
+        try
+        {
+            name = Uri.UnescapeDataString(name);
+        }
+        catch (UriFormatException)
+        {
+        }
+
+        var invalid = Path.GetInvalidFileNameChars();
+        var safe = new string(name.Select(c => Array.IndexOf(invalid, c) >= 0 ? '_' : c).ToArray());
+
+        var candidate = Path.Combine(directory, safe);
+        if (used.Add(candidate)) return candidate;
+
+        var stem = Path.GetFileNameWithoutExtension(safe);
+        var ext = Path.GetExtension(safe);
+        for (var n = 2; n < 10_000; n++)
+        {
+            candidate = Path.Combine(directory, $"{stem} ({n}){ext}");
+            if (used.Add(candidate)) return candidate;
+        }
+
+        candidate = Path.Combine(directory, $"{stem}-{Guid.NewGuid():N}{ext}");
+        used.Add(candidate);
+        return candidate;
+    }
+
     public IEnumerable<JobRuntime> All() => _jobs.Values.OrderByDescending(r => r.Job.CreatedAt);
 
     public bool Cancel(string id)
@@ -198,6 +276,10 @@ public sealed class JobRegistry : IAsyncDisposable
     {
         // 同一任务已在跑就直接复用，否则两套 worker 会抢同一批段、互相覆盖进度。
         if (_jobs.TryGetValue(job.Id, out var existing) && !existing.Task.IsCompleted) return existing;
+
+        // 重新入队的任务此刻是「排队中」而不是上次的终态，否则接口会先返回一遍旧状态。
+        if (job.Status is JobStatus.Canceled or JobStatus.Failed or JobStatus.Paused)
+            job.Status = JobStatus.Pending;
 
         var runtime = new JobRuntime(job);
         _jobs[job.Id] = runtime;

@@ -110,6 +110,20 @@ input[type="text"] {
   outline: none;
 }
 
+input.num {
+  width: 46px;
+  flex-shrink: 0;
+  padding: 6px 4px;
+  font: inherit;
+  font-size: 12px;
+  text-align: center;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  outline: none;
+}
+
 input[type="text"]:focus {
   border-color: var(--accent);
 }

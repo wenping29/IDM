@@ -1,6 +1,7 @@
 using Idm.Api;
 using Idm.Core;
 using Idm.Core.Engine;
+using Idm.Core.Grab;
 using Idm.Core.Models;
 using Idm.Core.Storage;
 
@@ -83,6 +84,71 @@ app.MapPost("/api/downloads/{id}/resume", async (string id, JobRegistry registry
     {
         return Results.Problem(title: "续传失败", detail: ex.Message, statusCode: 500);
     }
+});
+
+// 站点抓取：只返回匹配列表（干跑），不落盘也不下载。
+app.MapPost("/api/grab", async (GrabRequest request, CancellationToken ct) =>
+{
+    if (string.IsNullOrWhiteSpace(request.StartUrl))
+        return Results.BadRequest(new { error = "startUrl 不能为空" });
+
+    if (!Uri.TryCreate(request.StartUrl, UriKind.Absolute, out var start) ||
+        (start.Scheme != Uri.UriSchemeHttp && start.Scheme != Uri.UriSchemeHttps))
+        return Results.BadRequest(new { error = "只接受 http/https 绝对地址" });
+
+    var patterns = request.Patterns?.Where(p => !string.IsNullOrWhiteSpace(p)).ToArray() ?? Array.Empty<string>();
+    if (patterns.Length == 0)
+        return Results.BadRequest(new { error = "patterns 不能为空：空规则不等于抓全站" });
+
+    var grabOptions = new GrabOptions
+    {
+        StartUrl = request.StartUrl,
+        IncludePatterns = patterns,
+        ExcludePatterns = request.Exclude?.Where(p => !string.IsNullOrWhiteSpace(p)).ToArray() ?? Array.Empty<string>(),
+        MaxDepth = Math.Clamp(request.MaxDepth ?? 1, 0, 6),
+        MaxPages = Math.Clamp(request.MaxPages ?? 200, 1, 5000),
+        MaxMatches = Math.Clamp(request.MaxMatches ?? 500, 1, 5000),
+        SameHostOnly = request.SameHostOnly ?? true
+    };
+
+    try
+    {
+        await using var grabber = new SiteGrabber(grabOptions);
+        var result = await grabber.GrabAsync(ct);
+
+        return Results.Ok(new
+        {
+            stats = new
+            {
+                pages = result.PagesCrawled,
+                urls = result.UrlsSeen,
+                matches = result.Matches.Count,
+                errors = result.Errors.Count,
+                truncated = result.Truncated,
+                elapsedMs = (int)result.Elapsed.TotalMilliseconds
+            },
+            matches = result.Matches.Select(m => new { url = m.Url, fileName = m.FileName, path = m.Path, depth = m.Depth }),
+            failures = result.Errors.Take(20).Select(e => new { url = e.Url, error = e.Message })
+        });
+    }
+    catch (OperationCanceledException)
+    {
+        return Results.StatusCode(499);
+    }
+    catch (Exception ex)
+    {
+        return Results.Problem(title: "抓取失败", detail: ex.Message, statusCode: 500);
+    }
+});
+
+// 批量提交：扩展「全部下载」走这里，避免几百个请求逐个打。
+app.MapPost("/api/downloads/batch", (BatchRequest request, JobRegistry registry) =>
+{
+    if (request.Urls is null || request.Urls.Length == 0)
+        return Results.BadRequest(new { error = "urls 不能为空" });
+
+    var accepted = registry.ScheduleBatch(request.Urls, request.Directory);
+    return Results.Ok(new { accepted });
 });
 
 app.Run();

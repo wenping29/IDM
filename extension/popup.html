@@ -20,6 +20,18 @@
   </section>
 
   <section class="card">
+    <div class="row">
+      <input id="grabPattern" type="text" spellcheck="false" placeholder="抓取规则：*.tif,*.zip">
+      <input id="grabDepth" class="num" type="number" min="0" max="6" value="1" title="跟进深度">
+      <button id="grabBtn">抓取</button>
+    </div>
+    <div class="row between sub">
+      <span id="grabSummary">以上方地址为入口，按规则扫描站内链接</span>
+      <button id="grabDownload" class="primary" disabled>全部下载</button>
+    </div>
+  </section>
+
+  <section class="card">
     <div class="row between">
       <button id="scanBtn">扫描本页链接</button>
       <label class="check"><input id="onlyData" type="checkbox" checked> 只看数据文件</label>

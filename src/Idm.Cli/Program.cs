@@ -36,6 +36,12 @@ if (args[0] is "--recover" or "--list")
     return await RecoverAsync(recoverOptions, listOnly: args[0] == "--list");
 }
 
+// 站点抓取模式：idm --grab <url> --pattern "*.tif"
+if (args[0] == "--grab")
+{
+    return await Idm.Cli.GrabCommand.RunAsync(args);
+}
+
 var url = args[0];
 string? output = null;
 HashSpec? expectedHash = null;
@@ -262,6 +268,7 @@ static void PrintUsage()
 
         用法：
           idm <url> [选项]
+          idm --grab <url> --pattern "*.tif" [选项]   站点抓取（详见 idm --grab --help）
           idm --recover [选项]      续传状态目录里所有未完成任务
           idm --list [选项]         只列出任务状态，不下载
 
