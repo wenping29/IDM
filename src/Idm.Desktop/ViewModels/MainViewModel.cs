@@ -167,11 +167,15 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         set => Set(ref _connections, Math.Clamp(value, 1, 32), nameof(Connections));
     }
 
-    /// <summary>全局限速，单位 KB/s，0 表示不限。</summary>
+    /// <summary>全局限速，单位 KB/s，0 表示不限；改动立即作用到运行中的任务。</summary>
     public long RateLimitKb
     {
         get => _rateLimitKb;
-        set => Set(ref _rateLimitKb, Math.Max(0, value), nameof(RateLimitKb));
+        set
+        {
+            if (!Set(ref _rateLimitKb, Math.Max(0, value), nameof(RateLimitKb))) return;
+            _engine.ApplyRateLimit(_rateLimitKb * 1024L);
+        }
     }
 
     public string StoreDescription => _storeDescription;
@@ -316,7 +320,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
             // 落盘目录交给引擎决定文件名，这里只提供目录。
             _options.DownloadDirectory = SaveDirectory;
             _options.MaxConnections = Connections;
-            _options.MaxBytesPerSecond = RateLimitKb * 1024L;
+            _engine.ApplyRateLimit(RateLimitKb * 1024L);
 
             var known = new HashSet<string>(_registry.All().Select(r => r.Job.Url), StringComparer.OrdinalIgnoreCase);
 

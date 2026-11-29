@@ -26,6 +26,9 @@ public sealed class DownloadEngine : IAsyncDisposable
     private readonly IdmOptions _options;
     private readonly IProgressStore _store;
 
+    /// <summary>全局限速桶：所有任务共用，改速率走 <see cref="ApplyRateLimit"/>。</summary>
+    private readonly RateLimiter _limiter;
+
     public DownloadEngine(IdmOptions options, IProgressStore? store = null, HttpClient? httpClient = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
@@ -42,9 +45,24 @@ public sealed class DownloadEngine : IAsyncDisposable
         {
             _http = httpClient;
         }
+
+        _limiter = new RateLimiter(options.MaxBytesPerSecond);
     }
 
     public IdmOptions Options => _options;
+
+    /// <summary>
+    /// 运行期改全局限速（字节/秒，0 为不限）。只改引擎持有的桶与配置对象，
+    /// 不改并发数等其他项 —— 那些需要重建引擎。对已在进行中的任务同样立即生效。
+    /// </summary>
+    public void ApplyRateLimit(long bytesPerSecond)
+    {
+        var value = Math.Max(0, bytesPerSecond);
+        _options.MaxBytesPerSecond = value;
+        _limiter.SetRate(value);
+    }
+
+    public long CurrentBytesPerSecond => _limiter.BytesPerSecond;
 
     /// <summary>当前使用的进度存储。调用方可据此做诊断或显式释放。</summary>
     public IProgressStore Store => _store;
@@ -227,9 +245,6 @@ public sealed class DownloadEngine : IAsyncDisposable
             if (!job.SupportsRange) workerCount = 1;
 
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            using var limiter = _options.MaxBytesPerSecond > 0
-                ? new RateLimiter(_options.MaxBytesPerSecond)
-                : null;
 
             Exception? fatal = null;
             var activeWorkers = 0;
@@ -252,7 +267,7 @@ public sealed class DownloadEngine : IAsyncDisposable
                             SplitIfWorthwhile(job, segment, scheduler);
                         }
 
-                        await RunSegmentAsync(job, segment, handle, limiter, linked.Token).ConfigureAwait(false);
+                        await RunSegmentAsync(job, segment, handle, _limiter, linked.Token).ConfigureAwait(false);
                         segment.State = SegmentState.Done;
                     }
                 }
@@ -413,7 +428,7 @@ public sealed class DownloadEngine : IAsyncDisposable
         DownloadJob job,
         Segment segment,
         SafeFileHandle handle,
-        RateLimiter? limiter,
+        RateLimiter limiter,
         CancellationToken ct)
     {
         var attempt = 0;
@@ -481,10 +496,7 @@ public sealed class DownloadEngine : IAsyncDisposable
 
                         segment.Done += read;
 
-                        if (limiter is not null)
-                        {
-                            await limiter.ConsumeAsync(read, ct).ConfigureAwait(false);
-                        }
+                        await limiter.ConsumeAsync(read, ct).ConfigureAwait(false);
                     }
                 }
                 finally
@@ -688,6 +700,8 @@ public sealed class DownloadEngine : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (_ownsHttpClient) _http.Dispose();
+
+        _limiter.Dispose();
 
         // 自己创建的 store 要自己关：SQLite 连接不关就不会 checkpoint，
         // 数据全留在 -wal 里，主库文件看起来是空的（备份只拷 .db 就丢进度）。
