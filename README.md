@@ -148,7 +148,7 @@ idm --recover | --list | --prune [天数]
 
 | 参数 | 说明 | 默认 |
 |---|---|---|
-| `-o, --output <path>` | 保存路径 | `~/Downloads/<url 文件名>` |
+| `-o, --output <path>` | 保存路径 | 非系统盘的 `IDM Downloads\<url 文件名>` |
 | `-c, --connections <n>` | 单文件并发连接数，1–32 | 8 |
 | `-l, --limit <KB/s>` | 全局限速，0 不限 | 0 |
 | `-r, --retries <n>` | 单段最大重试次数 | 5 |

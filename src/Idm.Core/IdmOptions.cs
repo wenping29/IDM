@@ -94,7 +94,9 @@ public sealed class IdmOptions
     /// <summary>进程退出时等待在途任务落盘并转为 Paused 的宽限期。</summary>
     public TimeSpan ShutdownGracePeriod { get; set; } = TimeSpan.FromSeconds(5);
 
-    /// <summary>默认下载目录。</summary>
-    public string DownloadDirectory { get; set; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+    /// <summary>
+    /// 默认下载目录。落在最后一块非系统盘根目录下的 IDM Downloads，
+    /// 单盘机或无写权限时才退回 <c>~/Downloads</c>，规则见 <see cref="DefaultDownloadDirectory"/>。
+    /// </summary>
+    public string DownloadDirectory { get; set; } = DefaultDownloadDirectory.Resolve();
 }

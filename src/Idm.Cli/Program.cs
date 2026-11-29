@@ -371,7 +371,7 @@ static void PrintUsage()
           idm --prune [天数] [选项]  清理 N 天前已完成/已取消的任务（默认 7 天）
 
         选项：
-          -o, --output <path>        保存路径（默认取 URL 文件名，落在 ~/Downloads）
+          -o, --output <path>        保存路径（默认取 URL 文件名，落在非系统盘的 IDM Downloads）
           -c, --connections <n>      并发连接数 1-32（默认 8）
           -l, --limit <KB/s>         全局限速，0 为不限
           -r, --retries <n>          单段最大重试次数（默认 5）

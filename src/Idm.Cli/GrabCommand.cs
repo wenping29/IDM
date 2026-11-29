@@ -292,7 +292,7 @@ internal static class GrabCommand
 
             下载：
                   --download             真正下载（默认只列出匹配项）
-              -o, --output <dir>         下载根目录，保留站点目录结构（默认 ~/Downloads）
+              -o, --output <dir>         下载根目录，保留站点目录结构（默认非系统盘的 IDM Downloads）
               -c, --connections <n>      单文件并发连接数（默认 8）
 
             示例：
