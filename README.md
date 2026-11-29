@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.svg" alt="IDM" width="348"></p>
+
 # IDM · .NET 8 多连接分段下载器
 
 多连接分段下载 + 断点续传 + 哈希校验 + 站点抓取的最小可运行内核，带 WPF 桌面窗口、本地 HTTP API 桥与 Chrome 扩展三种入口。
@@ -126,10 +128,12 @@ flowchart TB
 | `src/Idm.Core/Engine/` | `DownloadEngine` 主循环、`SegmentScheduler` 调度、`RateLimiter` 限速、`FileHash`、`HashDiscovery` |
 | `src/Idm.Core/Storage/` | `IProgressStore` 及 JSON / SQLite 两个实现、工厂、后端枚举 |
 | `src/Idm.Core/Grab/` | `GrabOptions` `GrabPatterns` `SiteGrabber` |
+| `src/Idm.Core/Jobs/` | `JobRegistry`：任务表、并发闸门、重启恢复，桌面与 API 共用 |
 | `src/Idm.Cli/` | 命令行入口、`GrabCommand` |
 | `src/Idm.Desktop/` | WPF 界面；`MainViewModel` 直接驱动 `JobRegistry`，定时轮询刷新 |
-| `src/Idm.Api/` | Minimal API、`JobRegistry`、`JobRecoveryService` |
+| `src/Idm.Api/` | Minimal API、`JobRecoveryService` |
 | `extension/` | Chrome MV3 扩展（`background.js` 为 service worker） |
+| `assets/` | Logo 源文件（`logo*.svg`）、`app.ico` 与栅格图，图标唯一来源 |
 
 ---
 

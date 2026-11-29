@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img">
+  <title>IDM</title>
+  <desc>环形进度与向下箭头的下载器标志</desc>
+  <circle cx="64" cy="64" r="42" fill="none" stroke="#2563EB" stroke-opacity="0.22" stroke-width="11"/>
+  <path d="M64 22A42 42 0 1 1 22 64" fill="none" stroke="#2563EB" stroke-width="11" stroke-linecap="round"/>
+  <path d="M64 44V68" fill="none" stroke="#2563EB" stroke-width="10" stroke-linecap="round"/>
+  <path d="M52 58L64 71L76 58" fill="none" stroke="#2563EB" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
