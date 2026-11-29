@@ -68,16 +68,22 @@ public sealed class DownloadEngine : IAsyncDisposable
     public IProgressStore Store => _store;
 
     /// <summary>
-    /// 构造默认 HttpClient。三个关键点：
+    /// 构造默认 HttpClient。四个关键点：
     /// 1) Timeout 必须无限，否则大文件会在默认 100s 处整体超时；
     /// 2) 关闭 AutomaticDecompression —— 压缩流与 Range 偏移无法对齐，会写坏文件；
-    /// 3) MaxConnectionsPerServer 要 >= 并发段数，否则连接排队，分段失效。
+    /// 3) 池上限是「整个进程对一个主机」的，不是每任务：3 个任务各 8 连接要 24 条，
+    ///    按单任务值给池会让后面的任务排在池里等前面的任务放连接，表现为「多任务同时下反而更慢」。
+    ///    所以按「任务数 × 每任务连接数」给，并设一个硬顶防止误配成几百条；
+    /// 4) 每个连接只跑一个 Range 请求，HTTP/1.1 不会多路复用，连接数就是并发的物理上限。
     /// </summary>
     public static HttpClient CreateDefaultClient(IdmOptions options)
     {
+        var perJob = Math.Max(options.MaxConnections, options.MaxConnectionsPerServer);
+        var perServer = (long)perJob * Math.Max(1, options.MaxConcurrentJobs);
+
         var handler = new SocketsHttpHandler
         {
-            MaxConnectionsPerServer = Math.Max(options.MaxConnections, options.MaxConnectionsPerServer),
+            MaxConnectionsPerServer = (int)Math.Clamp(perServer, 8, 256),
             AutomaticDecompression = DecompressionMethods.None,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
             PooledConnectionIdleTimeout = TimeSpan.FromSeconds(30),
@@ -561,6 +567,12 @@ public sealed class DownloadEngine : IAsyncDisposable
         scheduler.Push(tail);
     }
 
+    /// <summary>
+    /// 初始分段。段数直接就是并发上限：少切一段就少一条连接，而且工作窃取补不回来——
+    /// 没有空闲 worker，就没人去抢被切出来的尾巴。
+    /// 所以这里按连接数尽量切满，只用一个较小的单段下限兜住碎片，
+    /// 而不是按 MinSegmentBytes(1MB) 切：那样 2.3MB 的文件只有 2 段，8 条连接有 6 条空转。
+    /// </summary>
     private List<Segment> PlanSegments(DownloadJob job)
     {
         if (!job.SupportsRange || job.TotalBytes <= 0)
@@ -569,9 +581,11 @@ public sealed class DownloadEngine : IAsyncDisposable
             return new List<Segment> { new() { Start = 0, End = -1 } };
         }
 
-        var count = job.TotalBytes < _options.MinSegmentBytes
-            ? 1
-            : (int)Math.Clamp(job.TotalBytes / _options.MinSegmentBytes, 1, _options.MaxConnections);
+        var floor = Math.Max(1, _options.MinInitialSegmentBytes);
+
+        // 写成 (TotalBytes - 1) / floor + 1 而不是 (TotalBytes + floor - 1) / floor，避免大文件相加溢出。
+        var affordable = (job.TotalBytes - 1) / floor + 1;
+        var count = (int)Math.Clamp(affordable, 1, Math.Clamp(_options.MaxConnections, 1, 32));
 
         var chunk = job.TotalBytes / count;
         var segments = new List<Segment>(count);

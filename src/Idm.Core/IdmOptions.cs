@@ -5,11 +5,21 @@ public sealed class IdmOptions
     /// <summary>同一文件最多几条连接并行。IDM 上限 32，实际 8~16 是最优区间。</summary>
     public int MaxConnections { get; set; } = 8;
 
-    /// <summary>HttpClient 连接池上限，应 >= MaxConnections。</summary>
+    /// <summary>
+    /// 每个任务的连接预留下限。实际连接池按「任务数 × max(MaxConnections, 本值)」开，
+    /// 上限 256 条，见 <c>DownloadEngine.CreateDefaultClient</c>。
+    /// </summary>
     public int MaxConnectionsPerServer { get; set; } = 16;
 
     /// <summary>切分阈值下限。小于该值的剩余量不再拆分，避免段过碎导致握手开销压过收益。</summary>
     public long MinSegmentBytes { get; set; } = 1L * 1024 * 1024;
+
+    /// <summary>
+    /// 初始分段时单段的下限，默认 256KB。这个值和 <see cref="MinSegmentBytes"/> 分工不同：
+    /// 前者决定「一开始切几段」（段数 = 并发上限），后者决定「运行中还能不能再切」。
+    /// 初始值过大是并发跑不满的主因——按 1MB 切，2.3MB 的文件只切 2 段，8 条连接有 6 条空转。
+    /// </summary>
+    public long MinInitialSegmentBytes { get; set; } = 256L * 1024;
 
     /// <summary>全局限速（字节/秒）。0 表示不限速。</summary>
     public long MaxBytesPerSecond { get; set; }
