@@ -37,6 +37,10 @@ public partial class App : Application
         PresentationTraceSources.DataBindingSource.Switch.Level = SourceLevels.Warning;
         listener.Flush();
 
+        // 默认跟随系统主题；「查看 → 深色模式」可在运行期临时切换。
+        ThemeManager.Apply(ThemeManager.SystemPrefersDark());
+        Lifecycle.Write($"app: 主题={(ThemeManager.IsDark ? "深色" : "浅色")}");
+
         base.OnStartup(e);
     }
 

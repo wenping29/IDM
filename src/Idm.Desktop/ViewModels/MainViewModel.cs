@@ -25,6 +25,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private readonly Dictionary<string, JobItemViewModel> _index = new(StringComparer.Ordinal);
     private readonly string _storeDescription;
 
+    /// <summary>全量行（未过滤）。Jobs 是它在当前分类下的视图。</summary>
+    private readonly List<JobItemViewModel> _all = new();
+
     /// <summary>
     /// 本次会话已经分配出去的目标路径。只看 File.Exists 不够：
     /// 排队中的任务还没创建文件，同名链接会在同一秒里抢到同一个路径。
@@ -39,7 +42,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private DateTime _noticeUntil;
     private bool _isBusy;
     private bool _clipboardWatchEnabled = true;
+    private bool _hasJobs;
     private int _lastCount = -1;
+    private int _connections;
+    private long _rateLimitKb;
+    private CategoryItem? _selectedCategory;
+    private JobItemViewModel? _selectedJob;
     private bool _disposed;
 
     // 输入框每敲一个字符都要算链接数量，粘贴几百条时重复正则会卡，缓存上一次结果。
@@ -54,6 +62,24 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         _registry = new JobRegistry(_engine, _store, _options);
         _storeDescription = ProgressStoreFactory.Describe(_store, _options);
         _saveDirectory = _options.DownloadDirectory;
+        _connections = Math.Clamp(_options.MaxConnections, 1, 32);
+        _rateLimitKb = Math.Max(0, _options.MaxBytesPerSecond / 1024);
+
+        Categories = new ObservableCollection<CategoryItem>
+        {
+            new("all", "全部任务", "\uE8B7", Gray(), 8),
+            new(FileKind.Archive, "压缩文件", "\uE8B7", Colored(FileKind.Archive), 26),
+            new(FileKind.Document, "文档", "\uE8A5", Colored(FileKind.Document), 26),
+            new(FileKind.Music, "音乐", "\uE8D6", Colored(FileKind.Music), 26),
+            new(FileKind.Program, "程序", "\uE756", Colored(FileKind.Program), 26),
+            new(FileKind.Video, "视频", "\uE714", Colored(FileKind.Video), 26),
+            new("unfinished", "未完成", "\uE896", Gray(), 8),
+            new("finished", "已完成", "\uE73E", Colored(FileKind.Program), 8),
+            new("grab", "站点抓取方案", "\uE774", Gray(), 8, selectable: false),
+            new("queue", "队列", "\uE8FD", Gray(), 8, selectable: false)
+        };
+
+        _selectedCategory = Categories[0];
 
         _timer = new DispatcherTimer(DispatcherPriority.Background)
         {
@@ -64,7 +90,37 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
+    /// <summary>当前分类下的可见行。</summary>
     public ObservableCollection<JobItemViewModel> Jobs { get; } = new();
+
+    public ObservableCollection<CategoryItem> Categories { get; }
+
+    public static IReadOnlyList<int> ConnectionOptions { get; } = new[] { 1, 2, 4, 8, 16, 32 };
+
+    public CategoryItem? SelectedCategory
+    {
+        get => _selectedCategory;
+        set
+        {
+            if (!Set(ref _selectedCategory, value, nameof(SelectedCategory))) return;
+            SyncVisible();
+        }
+    }
+
+    public JobItemViewModel? SelectedJob
+    {
+        get => _selectedJob;
+        set
+        {
+            if (!Set(ref _selectedJob, value, nameof(SelectedJob))) return;
+            OnPropertyChanged(nameof(CanResumeSelected));
+            OnPropertyChanged(nameof(CanCancelSelected));
+        }
+    }
+
+    public bool CanResumeSelected => _selectedJob?.CanResume == true;
+
+    public bool CanCancelSelected => _selectedJob?.CanCancel == true;
 
     public string UrlInput
     {
@@ -85,13 +141,31 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         set => Set(ref _saveDirectory, value, nameof(SaveDirectory));
     }
 
+    /// <summary>每个任务内部的连接数（1–32）。</summary>
+    public int Connections
+    {
+        get => _connections;
+        set => Set(ref _connections, Math.Clamp(value, 1, 32), nameof(Connections));
+    }
+
+    /// <summary>全局限速，单位 KB/s，0 表示不限。</summary>
+    public long RateLimitKb
+    {
+        get => _rateLimitKb;
+        set => Set(ref _rateLimitKb, Math.Max(0, value), nameof(RateLimitKb));
+    }
+
+    public string StoreDescription => _storeDescription;
+
+    public string StateDirectory => _options.StateDirectory;
+
     public string StatusLine
     {
         get => _statusLine;
         private set => Set(ref _statusLine, value, nameof(StatusLine));
     }
 
-    /// <summary>输入框下方那行小字：告诉用户这次会下几个。</summary>
+    /// <summary>输入框旁边那行小字：告诉用户这次会下几个。</summary>
     public string InputHint => InputCount() switch
     {
         0 => "每行一个链接，可一次粘贴多个；Shift+Enter 换行",
@@ -99,7 +173,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         var n => $"已识别 {n} 个链接，会一起加入队列"
     };
 
-    public string AddButtonText => InputCount() > 1 ? $"下载 {InputCount()} 个" : "开始下载";
+    public string AddButtonText => InputCount() > 1 ? $"下载 {InputCount()} 个" : "下载";
 
     public bool IsBusy
     {
@@ -112,7 +186,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
     public bool CanAdd => !_isBusy;
 
-    public bool HasJobs => Jobs.Count > 0;
+    public bool HasJobs
+    {
+        get => _hasJobs;
+        private set => Set(ref _hasJobs, value, nameof(HasJobs));
+    }
 
     /// <summary>是否监视剪贴板。关掉后不再弹下载提示，但监听器仍挂着（开关不重建句柄）。</summary>
     public bool ClipboardWatchEnabled
@@ -147,10 +225,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         }
     }
 
-    /// <summary>
-    /// 一次提交输入框里的全部链接。
-    /// </summary>
-    public async Task<(bool Ok, string Message)> AddAsync(int connections, long limitBytesPerSecond)
+    /// <summary>提交输入框里的全部链接。</summary>
+    public async Task<(bool Ok, string Message)> AddAsync()
     {
         var urls = UrlBatch.Parse(UrlInput);
 
@@ -161,19 +237,16 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
                 : (false, "没有识别到有效的 http / https 链接");
         }
 
-        var (ok, message) = await AddUrlsAsync(urls, connections, limitBytesPerSecond);
+        var (ok, message) = await AddUrlsAsync(urls);
         if (ok) UrlInput = string.Empty;
         return (ok, message);
     }
 
     /// <summary>
-    /// 直接提交一批地址（剪贴板提示框走这里，不经过输入框）。
+    /// 直接提交一批地址（新建任务对话框、剪贴板提示框都走这里）。
     /// 逐条解析（每条要探一次响应头拿真实文件名），单条失败不影响其余，最后汇总数量。
     /// </summary>
-    public async Task<(bool Ok, string Message)> AddUrlsAsync(
-        IReadOnlyList<string> source,
-        int connections,
-        long limitBytesPerSecond)
+    public async Task<(bool Ok, string Message)> AddUrlsAsync(IReadOnlyList<string> source)
     {
         var urls = source as List<string> ?? source.ToList();
 
@@ -191,8 +264,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
             // 落盘目录交给引擎决定文件名，这里只提供目录。
             _options.DownloadDirectory = SaveDirectory;
-            _options.MaxConnections = Math.Clamp(connections, 1, 32);
-            _options.MaxBytesPerSecond = Math.Max(0, limitBytesPerSecond);
+            _options.MaxConnections = Connections;
+            _options.MaxBytesPerSecond = RateLimitKb * 1024L;
 
             var known = new HashSet<string>(_registry.All().Select(r => r.Job.Url), StringComparer.OrdinalIgnoreCase);
 
@@ -251,7 +324,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         }
     }
 
-    public bool Cancel(string id) => _registry.Cancel(id);
+    public bool Cancel(string id)
+    {
+        var ok = _registry.Cancel(id);
+        if (ok) Refresh();
+        return ok;
+    }
 
     public async Task<string?> ResumeAsync(string id)
     {
@@ -267,37 +345,120 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         }
     }
 
+    /// <summary>继续当前分类下所有可续传的任务。</summary>
+    public async Task<string> StartAllAsync()
+    {
+        var targets = _all.Where(item => item.CanResume).ToList();
+        if (targets.Count == 0) return "当前没有可继续的任务";
+
+        var failed = 0;
+        foreach (var item in targets)
+        {
+            try
+            {
+                await _registry.ResumeAsync(item.Id);
+            }
+            catch (Exception)
+            {
+                failed++;
+            }
+        }
+
+        Refresh();
+        SetNotice(failed == 0
+            ? $"已继续 {targets.Count} 个任务"
+            : $"已继续 {targets.Count - failed} 个，{failed} 个启动失败");
+
+        return StatusLine;
+    }
+
+    /// <summary>停止所有在途任务（保留进度，之后可继续）。</summary>
+    public int StopAll()
+    {
+        var active = _all.Where(item => item.CanCancel).ToList();
+        foreach (var item in active) _registry.Cancel(item.Id);
+
+        Refresh();
+        if (active.Count > 0) SetNotice($"已停止 {active.Count} 个任务");
+        return active.Count;
+    }
+
+    /// <summary>从列表移除记录（不动磁盘文件）。在途任务会被跳过。</summary>
+    public async Task<int> RemoveAsync(IReadOnlyList<JobItemViewModel> targets)
+    {
+        var removed = 0;
+        foreach (var item in targets)
+        {
+            try
+            {
+                if (await _registry.RemoveAsync(item.Id)) removed++;
+            }
+            catch (Exception)
+            {
+                // 单条删不掉不该让整批中断。
+            }
+        }
+
+        Refresh();
+        return removed;
+    }
+
+    /// <summary>清掉已完成 / 失败 / 已取消的记录。</summary>
+    public Task<int> RemoveFinishedAsync() => RemoveAsync(
+        _all.Where(item => item.Status is JobStatus.Completed or JobStatus.Failed or JobStatus.Canceled)
+            .ToList());
+
+    /// <summary>「删除全部」：移除所有已结束的记录，在途任务跳过并计数。</summary>
+    public async Task<(int Removed, int Skipped)> RemoveAllAsync()
+    {
+        var targets = _all.Where(item => !item.CanCancel).ToList();
+        var skipped = _all.Count - targets.Count;
+
+        if (targets.Count == 0) return (0, skipped);
+
+        var removed = await RemoveAsync(targets);
+        return (removed, skipped);
+    }
+
     public void Refresh()
     {
         var runtimes = _registry.All().ToList();
-        var alive = new HashSet<string>(runtimes.Select(r => r.Job.Id), StringComparer.Ordinal);
 
-        for (var i = Jobs.Count - 1; i >= 0; i--)
+        _all.Clear();
+        var alive = new HashSet<string>(runtimes.Count, StringComparer.Ordinal);
+
+        foreach (var runtime in runtimes)
         {
-            if (alive.Contains(Jobs[i].Id)) continue;
-            _index.Remove(Jobs[i].Id);
-            Jobs.RemoveAt(i);
-        }
+            var id = runtime.Job.Id;
+            alive.Add(id);
 
-        for (var i = 0; i < runtimes.Count; i++)
-        {
-            var runtime = runtimes[i];
-
-            if (_index.TryGetValue(runtime.Job.Id, out var item))
+            if (_index.TryGetValue(id, out var item))
             {
                 item.Update(runtime);
-                continue;
+            }
+            else
+            {
+                item = new JobItemViewModel(runtime);
+                _index[id] = item;
             }
 
-            item = new JobItemViewModel(runtime);
-            _index[runtime.Job.Id] = item;
-            Jobs.Insert(Math.Min(i, Jobs.Count), item);
+            _all.Add(item);
         }
 
-        if (Jobs.Count != _lastCount)
+        // 注册表里已经没有的（被移除或从未存在），一并从索引里清掉。
+        if (_index.Count != alive.Count)
         {
-            _lastCount = Jobs.Count;
-            OnPropertyChanged(nameof(HasJobs));
+            foreach (var id in _index.Keys.Where(id => !alive.Contains(id)).ToList())
+                _index.Remove(id);
+        }
+
+        UpdateCategoryCounts();
+        SyncVisible();
+
+        if (_all.Count != _lastCount)
+        {
+            _lastCount = _all.Count;
+            HasJobs = _all.Count > 0;
         }
 
         // 提交期间状态栏留给进度提示，否则每 300ms 的轮询会把它盖掉。
@@ -317,8 +478,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         var speed = runtimes.Where(r => !r.Task.IsCompleted).Sum(r => r.Progress.BytesPerSecond);
 
         StatusLine = running > 0
-            ? $"活动 {running} 个   ·   总速度 {Format.Speed(speed)}   ·   共 {runtimes.Count} 个任务   ·   {_storeDescription}"
-            : $"空闲   ·   共 {runtimes.Count} 个任务   ·   {_storeDescription}";
+            ? $"活动 {running} 个   ·   总速度 {Format.Speed(speed)}   ·   共 {_all.Count} 个任务   ·   {_storeDescription}"
+            : $"空闲   ·   共 {_all.Count} 个任务   ·   {_storeDescription}";
     }
 
     public async ValueTask DisposeAsync()
@@ -336,6 +497,71 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         Lifecycle.Write("vm: dispose store");
         if (_store is IAsyncDisposable disposable) await disposable.DisposeAsync();
         Lifecycle.Write("vm: dispose done");
+    }
+
+    private void UpdateCategoryCounts()
+    {
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal) { ["all"] = _all.Count };
+
+        foreach (var item in _all)
+        {
+            counts[item.Category] = counts.TryGetValue(item.Category, out var n) ? n + 1 : 1;
+
+            var bucket = item.Status == JobStatus.Completed ? "finished" : "unfinished";
+            counts[bucket] = counts.TryGetValue(bucket, out var m) ? m + 1 : 1;
+        }
+
+        foreach (var category in Categories)
+            category.Count = counts.TryGetValue(category.Key, out var value) ? value : 0;
+    }
+
+    private bool Matches(JobItemViewModel item) => _selectedCategory?.Key switch
+    {
+        null or "all" => true,
+        "unfinished" => item.Status != JobStatus.Completed,
+        "finished" => item.Status == JobStatus.Completed,
+        // 这两个分类还没有实现，点不动，进来就是空。
+        "grab" or "queue" => false,
+        var key => item.Category == key
+    };
+
+    /// <summary>
+    /// 把 Jobs 对齐到「当前分类下的期望序列」。
+    /// 每 300ms 调一次，所以先走快路径：顺序没变就直接返回，避免无谓的集合通知
+    /// 把选中行和滚动位置抖掉。
+    /// </summary>
+    private void SyncVisible()
+    {
+        var desired = new List<JobItemViewModel>(_all.Count);
+        foreach (var item in _all)
+            if (Matches(item)) desired.Add(item);
+
+        if (desired.Count == Jobs.Count)
+        {
+            var same = true;
+            for (var i = 0; i < desired.Count; i++)
+            {
+                if (ReferenceEquals(Jobs[i], desired[i])) continue;
+                same = false;
+                break;
+            }
+
+            if (same) return;
+        }
+
+        for (var i = Jobs.Count - 1; i >= 0; i--)
+        {
+            if (!desired.Contains(Jobs[i])) Jobs.RemoveAt(i);
+        }
+
+        for (var i = 0; i < desired.Count; i++)
+        {
+            var existing = Jobs.IndexOf(desired[i]);
+            if (existing == i) continue;
+
+            if (existing > i) Jobs.Move(existing, i);
+            else Jobs.Insert(i, desired[i]);
+        }
     }
 
     private int InputCount()
@@ -386,6 +612,17 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     {
         _notice = text;
         _noticeUntil = DateTime.UtcNow.AddSeconds(seconds);
+        StatusLine = text;
+    }
+
+    private static System.Windows.Media.Brush Colored(string category) => FileKind.IconOf(category).Brush;
+
+    private static System.Windows.Media.Brush Gray()
+    {
+        var brush = new System.Windows.Media.SolidColorBrush(
+            (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#8A919E"));
+        brush.Freeze();
+        return brush;
     }
 
     private bool Set<T>(ref T field, T value, string name)

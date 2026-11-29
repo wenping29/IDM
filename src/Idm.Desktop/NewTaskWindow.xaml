@@ -1,0 +1,82 @@
+<Window x:Class="Idm.Desktop.NewTaskWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:Idm.Desktop.ViewModels"
+        Title="新建任务" Width="680" SizeToContent="Height"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize" ShowInTaskbar="False"
+        Background="{DynamicResource CardBrush}"
+        FontFamily="Microsoft YaHei UI, Segoe UI"
+        Loaded="OnLoaded">
+    <Grid Margin="18,16,18,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <TextBlock Grid.Row="0" Text="下载链接（每行一个）" FontSize="12"
+                   Foreground="{DynamicResource SubTextBrush}" Margin="0,0,0,5" />
+
+        <TextBox x:Name="UrlBox" Grid.Row="1" Height="150"
+                 Style="{StaticResource MultiLineInputBox}"
+                 Text="{Binding UrlInput, UpdateSourceTrigger=PropertyChanged}"
+                 ToolTip="回车开始下载，Shift+Enter 换行"
+                 PreviewKeyDown="OnUrlKeyDown" />
+
+        <TextBlock Grid.Row="2" Text="{Binding InputHint}" FontSize="11.5" Margin="2,5,0,0"
+                   Foreground="{DynamicResource SubTextBrush}" />
+
+        <Grid Grid.Row="3" Margin="0,14,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <TextBlock Grid.Column="0" Text="保存到" Width="64" Style="{StaticResource FieldLabel}" />
+            <TextBox Grid.Column="1" Style="{StaticResource InputBox}" FontSize="12"
+                     Text="{Binding SaveDirectory, UpdateSourceTrigger=PropertyChanged}" />
+            <Button Grid.Column="2" Content="浏览…" Margin="8,0,0,0"
+                    Style="{StaticResource GhostButton}" Click="OnBrowseClick" />
+        </Grid>
+
+        <Grid Grid.Row="4" Margin="0,10,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <TextBlock Grid.Column="0" Text="连接数" Width="64" Style="{StaticResource FieldLabel}" />
+            <ComboBox Grid.Column="1" Width="76" Height="34" VerticalContentAlignment="Center"
+                      ItemsSource="{Binding Source={x:Static vm:MainViewModel.ConnectionOptions}}"
+                      SelectedItem="{Binding Connections}"
+                      ToolTip="每个任务内部的并发连接数；源站不支持 Range 时会自动降级为单连接" />
+
+            <TextBlock Grid.Column="2" Text="限速" Margin="18,0,8,0" Style="{StaticResource FieldLabel}" />
+            <TextBox x:Name="LimitBox" Grid.Column="3" Width="86" Style="{StaticResource InputBox}"
+                     FontSize="12" ToolTip="单位 KB/s，留空表示不限速" />
+            <TextBlock Grid.Column="4" Text="KB/s" Margin="6,0,0,0" FontSize="12"
+                       VerticalAlignment="Center" Foreground="{DynamicResource SubTextBrush}" />
+        </Grid>
+
+        <Grid Grid.Row="5" Margin="0,18,0,0">
+            <TextBlock Text="回车即开始；多行粘贴会一次加入多个任务"
+                       FontSize="11.5" VerticalAlignment="Center"
+                       Foreground="{DynamicResource SubTextBrush}" />
+
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="SubmitButton" Content="{Binding AddButtonText}" MinWidth="96"
+                        Style="{StaticResource PrimaryButton}" Click="OnSubmitClick" />
+                <Button Content="取消" Margin="8,0,0,0" MinWidth="76" IsCancel="True"
+                        Style="{StaticResource GhostButton}" />
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>

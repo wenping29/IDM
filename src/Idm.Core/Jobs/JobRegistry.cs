@@ -223,9 +223,26 @@ public sealed class JobRegistry : IAsyncDisposable
 
     public IEnumerable<JobRuntime> All() => _jobs.Values.OrderByDescending(r => r.Job.CreatedAt);
 
-    public bool Cancel(string id)
+    /// <summary>
+    /// 从内存表与状态库里移除一条任务记录。<b>只删记录，不动磁盘上的文件</b>。
+    /// 在途任务拒绝移除（否则 worker 会往一个已经没人跟踪的作业里写）。
+    /// </summary>
+    public async Task<bool> RemoveAsync(string id, CancellationToken ct = default)
     {
-        if (!_cancels.TryRemove(id, out var cts)) return false;
+        if (!_jobs.TryGetValue(id, out var runtime)) return false;
+        if (!runtime.Task.IsCompleted) return false;
+
+        // 先删存储：反过来的话，存储删失败会留下「内存没有、库里还在」的孤儿记录，
+        // 下次启动又被恢复出来。
+        await _store.DeleteAsync(id, ct).ConfigureAwait(false);
+
+        _jobs.TryRemove(id, out _);
+        _cancels.TryRemove(id, out _);
+        return true;
+    }
+
+    public bool Cancel(string id)
+    {        if (!_cancels.TryRemove(id, out var cts)) return false;
 
         try
         {

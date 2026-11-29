@@ -13,7 +13,7 @@ namespace Idm.Desktop;
 
 public partial class MainWindow : Window
 {
-    private readonly MainViewModel _vm = new();
+    private readonly MainViewModel _vm;
 
     /// <summary>已处理过的剪贴板文本。同一段内容不重复弹框，也避免别的程序反复写剪贴板时刷屏。</summary>
     private readonly HashSet<string> _seenClipboard = new(StringComparer.Ordinal);
@@ -23,13 +23,26 @@ public partial class MainWindow : Window
     private bool _closing;
 
     public MainWindow()
+        : this(new MainViewModel())
+    {
+    }
+
+    /// <summary>
+    /// 允许注入 ViewModel：离屏渲染截图（验证界面）需要把状态库指到临时目录，
+    /// 否则会把用户的真实任务列表重新拉起来跑。
+    /// </summary>
+    public MainWindow(MainViewModel vm)
     {
         InitializeComponent();
-        DataContext = _vm;
+
+        _vm = vm;
+        DataContext = vm;
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
+        MenuDark.IsChecked = ThemeManager.IsDark;
+
         _clipboard = new ClipboardWatcher(this);
         _clipboard.TextCopied += OnClipboardText;
 
@@ -48,6 +61,190 @@ public partial class MainWindow : Window
         _clipboard = null;
         base.OnClosed(e);
     }
+
+    // ===================== 菜单与工具栏 =====================
+
+    private void OnNewTaskClick(object sender, RoutedEventArgs e) => ShowNewTask();
+
+    private void ShowNewTask()
+    {
+        var dialog = new NewTaskWindow(_vm) { Owner = this };
+        dialog.ShowDialog();
+    }
+
+    private async void OnStartAllClick(object sender, RoutedEventArgs e) => await _vm.StartAllAsync();
+
+    private void OnStopAllClick(object sender, RoutedEventArgs e) => _vm.StopAll();
+
+    private void OnExitClick(object sender, RoutedEventArgs e) => Close();
+
+    private void OnRefreshClick(object sender, RoutedEventArgs e) => _vm.Refresh();
+
+    private void OnToggleToolbarClick(object sender, RoutedEventArgs e) =>
+        ToolbarHost.Visibility = MenuShowToolbar.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+
+    private void OnToggleSidebarClick(object sender, RoutedEventArgs e) =>
+        SidebarPanel.Visibility = MenuShowSidebar.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+
+    private void OnToggleDarkClick(object sender, RoutedEventArgs e) =>
+        ThemeManager.Apply(MenuDark.IsChecked == true);
+
+    private void OnOptionsClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OptionsWindow(_vm) { Owner = this };
+        dialog.ShowDialog();
+    }
+
+    private void OnSchedulerClick(object sender, RoutedEventArgs e) =>
+        Info("计划任务与时段限速还没有做。\n\n目前可以在「选项」里设全局限速，抓取用命令行 --delay 控制页间间隔。");
+
+    private void OnGrabClick(object sender, RoutedEventArgs e) =>
+        Info("界面版站点抓取还没做，现在用命令行：\n\n" +
+             "idm --grab https://example.com/data/ -p \"*.tif\" --depth 2\n\n" +
+             "先干跑看命中，确认后加 --download 落盘。");
+
+    private void OnTellFriendClick(object sender, RoutedEventArgs e) =>
+        Info("把编译好的 Idm.Desktop.exe 连同 state.db 所在目录发给对方就能用。\n\n" +
+             "对方首次运行会在 %LOCALAPPDATA%\\IdmSb\\state 下自建状态库。");
+
+    private void OnAboutClick(object sender, RoutedEventArgs e) =>
+        Info($"IDM 下载器 1.0\n\n{_vm.StatusLine}\n\n" +
+             "分段下载引擎 / 断点续传 / 哈希校验 / 站点抓取\n" +
+             "与商业软件 Internet Download Manager 无关。");
+
+    private void OnRegisterClick(object sender, RoutedEventArgs e) =>
+        Info("自建工具，开源免费，不需要注册。");
+
+    // ===================== 文件位置 =====================
+
+    private void OnOpenDownloadFolderClick(object sender, RoutedEventArgs e) =>
+        OpenFolder(_vm.SaveDirectory);
+
+    private void OnOpenStateFolderClick(object sender, RoutedEventArgs e) =>
+        OpenFolder(_vm.StateDirectory);
+
+    private void OnOpenLogFolderClick(object sender, RoutedEventArgs e) =>
+        OpenFolder(Path.GetTempPath());
+
+    private void OnImportListClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "选择链接清单",
+            Filter = "链接清单 (*.txt;*.csv;*.list)|*.txt;*.csv;*.list|所有文件 (*.*)|*.*"
+        };
+
+        if (dialog.ShowDialog(this) != true) return;
+
+        try
+        {
+            _vm.UrlInput = File.ReadAllText(dialog.FileName);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Info($"读取清单失败：{ex.Message}");
+            return;
+        }
+
+        ShowNewTask();
+    }
+
+    // ===================== 选中行操作 =====================
+
+    private void OnJobSelectionChanged(object sender, SelectionChangedEventArgs e) =>
+        _vm.SelectedJob = JobList.SelectedItem as JobItemViewModel;
+
+    private void OnJobDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (_vm.SelectedJob is not { } item) return;
+
+        if (item.CanOpen) OpenFile(item);
+        else if (item.CanResume) _ = _vm.ResumeAsync(item.Id);
+    }
+
+    private async void OnResumeSelectedClick(object sender, RoutedEventArgs e)
+    {
+        var items = SelectedItems().Where(item => item.CanResume).ToList();
+        if (items.Count == 0)
+        {
+            Info("先选中一个已暂停或失败的任务。");
+            return;
+        }
+
+        foreach (var item in items) await _vm.ResumeAsync(item.Id);
+    }
+
+    private void OnCancelSelectedClick(object sender, RoutedEventArgs e)
+    {
+        var items = SelectedItems().Where(item => item.CanCancel).ToList();
+        if (items.Count == 0)
+        {
+            Info("先选中一个正在下载或排队中的任务。");
+            return;
+        }
+
+        foreach (var item in items) _vm.Cancel(item.Id);
+    }
+
+    private async void OnRemoveSelectedClick(object sender, RoutedEventArgs e)
+    {
+        var items = SelectedItems();
+        if (items.Count == 0) return;
+
+        var active = items.Count(item => item.CanCancel);
+        var question = active > 0
+            ? $"选中的 {items.Count} 条里有 {active} 条还在下载，这些会跳过。\n\n其余记录将从列表删除（磁盘文件保留），继续？"
+            : $"从列表删除这 {items.Count} 条记录？\n\n只删记录，磁盘上的文件保留。";
+
+        if (Confirm(question) != MessageBoxResult.OK) return;
+
+        var removed = await _vm.RemoveAsync(items);
+        _vm.Refresh();
+        if (removed < items.Count) Info($"已移除 {removed} 条，{items.Count - removed} 条因仍在下载被跳过。");
+    }
+
+    private async void OnRemoveFinishedClick(object sender, RoutedEventArgs e)
+    {
+        var removed = await _vm.RemoveFinishedAsync();
+        if (removed == 0) Info("没有已完成或已结束的记录。");
+    }
+
+    private async void OnRemoveAllClick(object sender, RoutedEventArgs e)
+    {
+        var (removed, skipped) = await _vm.RemoveAllAsync();
+
+        if (removed == 0 && skipped == 0)
+        {
+            Info("列表已经是空的。");
+            return;
+        }
+
+        if (skipped > 0)
+            Info($"已移除 {removed} 条记录；{skipped} 条仍在下载，未删除。");
+    }
+
+    private void OnOpenSelectedClick(object sender, RoutedEventArgs e)
+    {
+        if (_vm.SelectedJob is { } item) OpenFile(item);
+    }
+
+    private void OnLocateSelectedClick(object sender, RoutedEventArgs e)
+    {
+        if (_vm.SelectedJob is not { } item) return;
+
+        if (!File.Exists(item.FilePath))
+        {
+            Info($"文件已不在原位置：\n{item.FilePath}");
+            return;
+        }
+
+        Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{item.FilePath}\"")
+        {
+            UseShellExecute = true
+        });
+    }
+
+    // ===================== 剪贴板 =====================
 
     /// <summary>
     /// 剪贴板里出现像文件的链接时弹框确认。过滤规则在 DownloadDetector 里：
@@ -91,9 +288,8 @@ public partial class MainWindow : Window
             var selected = dialog.SelectedUrls;
             if (selected.Count == 0) return;
 
-            var (ok, message) = await _vm.AddUrlsAsync(selected, ReadConnections(), ReadRateLimit());
-            if (!ok)
-                MessageBox.Show(this, message, "IDM 下载器", MessageBoxButton.OK, MessageBoxImage.Information);
+            var (ok, message) = await _vm.AddUrlsAsync(selected);
+            if (!ok) Info(message);
         }
         catch (Exception ex)
         {
@@ -105,81 +301,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void OnAddClick(object sender, RoutedEventArgs e) => await AddCurrentUrlAsync();
-
-    private void OnClearClick(object sender, RoutedEventArgs e)
-    {
-        _vm.UrlInput = string.Empty;
-        UrlBox.Focus();
-    }
-
-    /// <summary>
-    /// 输入框是多行的：回车提交，Shift+Enter 换行。
-    /// 交给人手维护换行的话，批量粘贴后想补一条就得去按 Shift，容易忘。
-    /// </summary>
-    private void OnUrlKeyDown(object sender, KeyEventArgs e)
-    {
-        if (e.Key != Key.Enter) return;
-        if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0) return;
-
-        e.Handled = true;
-        _ = AddCurrentUrlAsync();
-    }
-
-    private async Task AddCurrentUrlAsync()
-    {
-        var (ok, message) = await _vm.AddAsync(ReadConnections(), ReadRateLimit());
-
-        if (ok)
-        {
-            UrlBox.Focus();
-            return;
-        }
-
-        MessageBox.Show(this, message, "IDM 下载器", MessageBoxButton.OK, MessageBoxImage.Information);
-    }
-
-    private void OnBrowseClick(object sender, RoutedEventArgs e)
-    {
-        var dialog = new OpenFolderDialog
-        {
-            Title = "选择保存目录",
-            InitialDirectory = Directory.Exists(_vm.SaveDirectory) ? _vm.SaveDirectory : string.Empty
-        };
-
-        if (dialog.ShowDialog(this) == true) _vm.SaveDirectory = dialog.FolderName;
-    }
-
-    private void OnCancelClick(object sender, RoutedEventArgs e)
-    {
-        if (ItemOf(sender) is { } item) _vm.Cancel(item.Id);
-    }
-
-    private async void OnResumeClick(object sender, RoutedEventArgs e)
-    {
-        if (ItemOf(sender) is not { } item) return;
-
-        var error = await _vm.ResumeAsync(item.Id);
-        if (error is not null)
-            MessageBox.Show(this, error, "IDM 下载器", MessageBoxButton.OK, MessageBoxImage.Warning);
-    }
-
-    private void OnOpenClick(object sender, RoutedEventArgs e)
-    {
-        if (ItemOf(sender) is not { } item) return;
-
-        if (!File.Exists(item.FilePath))
-        {
-            MessageBox.Show(this, $"文件已不在原位置：\n{item.FilePath}", "IDM 下载器",
-                MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
-        }
-
-        Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{item.FilePath}\"")
-        {
-            UseShellExecute = true
-        });
-    }
+    // ===================== 拖放 =====================
 
     private void OnDragOver(object sender, DragEventArgs e)
     {
@@ -222,8 +344,7 @@ public partial class MainWindow : Window
         var merged = UrlBatch.Parse(string.Join('\n', new[] { _vm.UrlInput }.Concat(incoming)));
 
         _vm.UrlInput = string.Join(Environment.NewLine, merged);
-        UrlBox.Focus();
-        UrlBox.CaretIndex = UrlBox.Text.Length;
+        ShowNewTask();
     }
 
     /// <summary>拖进来的文本类清单文件（一行一个链接）。</summary>
@@ -243,6 +364,40 @@ public partial class MainWindow : Window
             }
         }
     }
+
+    // ===================== 布局细节 =====================
+
+    /// <summary>
+    /// 「描述」列吃掉剩余宽度。GridView 的列宽不支持星号，只能在尺寸变化时算一次；
+    /// 加阈值判断，避免列宽变化又触发一轮布局形成抖动。
+    /// </summary>
+    private void OnJobListSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        const double fixedWidths = 300 + 74 + 72 + 76 + 80 + 80;
+        var available = JobList.ActualWidth - fixedWidths - 24;
+        var width = Math.Max(140, available);
+
+        if (Math.Abs(DescriptionColumn.Width - width) < 4) return;
+        DescriptionColumn.Width = width;
+    }
+
+    private void OnWindowKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.N && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
+        {
+            e.Handled = true;
+            ShowNewTask();
+            return;
+        }
+
+        if (e.Key == Key.F5)
+        {
+            e.Handled = true;
+            _vm.Refresh();
+        }
+    }
+
+    // ===================== 收尾 =====================
 
     private async void OnClosing(object? sender, CancelEventArgs e)
     {
@@ -299,16 +454,37 @@ public partial class MainWindow : Window
         }
     }
 
-    private int ReadConnections() =>
-        ConnBox.SelectedItem is ComboBoxItem item && int.TryParse(item.Content?.ToString(), out var value)
-            ? value
-            : 8;
+    // ===================== 小工具 =====================
 
-    private long ReadRateLimit() =>
-        int.TryParse(LimitBox.Text.Trim(), out var kilobytesPerSecond) && kilobytesPerSecond > 0
-            ? kilobytesPerSecond * 1024L
-            : 0;
+    private List<JobItemViewModel> SelectedItems() =>
+        JobList.SelectedItems.Cast<JobItemViewModel>().ToList();
 
-    private static JobItemViewModel? ItemOf(object sender) =>
-        (sender as FrameworkElement)?.DataContext as JobItemViewModel;
+    private static void OpenFile(JobItemViewModel item)
+    {
+        if (!File.Exists(item.FilePath))
+        {
+            MessageBox.Show($"文件已不在原位置：\n{item.FilePath}", "IDM 下载器",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        Process.Start(new ProcessStartInfo(item.FilePath) { UseShellExecute = true });
+    }
+
+    private void OpenFolder(string path)
+    {
+        if (!Directory.Exists(path))
+        {
+            Info($"目录不存在：\n{path}");
+            return;
+        }
+
+        Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = true });
+    }
+
+    private void Info(string message) =>
+        MessageBox.Show(this, message, "IDM 下载器", MessageBoxButton.OK, MessageBoxImage.Information);
+
+    private MessageBoxResult Confirm(string message) =>
+        MessageBox.Show(this, message, "IDM 下载器", MessageBoxButton.OKCancel, MessageBoxImage.Question);
 }
