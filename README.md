@@ -1,0 +1,277 @@
+# IDM · .NET 8 多连接分段下载器
+
+多连接分段下载 + 断点续传 + 哈希校验 + 站点抓取的最小可运行内核，附带本地 HTTP API 桥与 Chrome 扩展。
+
+> **命名说明**：项目内部代号 `IdmSb`（见 UserAgent 与状态目录），与本机商业软件 Internet Download Manager 无关联，不是它的复刻或破解，只是借用「多连接分段下载」这一思路做技术实现。
+
+---
+
+## 特性
+
+| 能力 | 实现要点 |
+|---|---|
+| 多连接分段 | HTTP Range 切段 + 工作窃取调度，慢段对半切回池 |
+| 断点续传 | 进度快照落盘，中断后重跑同一 URL 自动接着下 |
+| 自动恢复 | API 重启后扫描未完成任务继续，优雅退出转 `Paused` |
+| 哈希校验 | SHA256 / MD5，来源优先级见下表，不一致可自动重下 |
+| 限速 | 全局令牌桶，按 KB/s 配置 |
+| 站点抓取 | 按 URL 规则 BFS 抓取，可干跑预览或直接下载 |
+| 状态存储 | SQLite（默认，WAL）或 JSON，首次切库自动迁移 |
+| 浏览器集成 | Chrome MV3 扩展：当前页 / 页面链接 / 站点抓取 |
+
+没有做的事：不解析 JS 渲染的页面、不读 `robots.txt`、不做 BT/磁力、没有 GUI。
+
+---
+
+## 快速开始
+
+### 环境
+
+- .NET 8 SDK（项目用 `net8.0` + C# 12，`InvariantGlobalization=true`）
+- Windows / Linux / macOS 均可，路径默认值按 Windows 习惯设置
+
+### 构建
+
+```bash
+git clone <repo> && cd IDM
+dotnet build -c Release
+```
+
+### CLI 下载
+
+```bash
+dotnet run --project src/Idm.Cli -c Release -- https://example.com/big.iso -o D:\iso\big.iso -c 16
+```
+
+### 启动本地服务
+
+```bash
+dotnet run --project src/Idm.Api -c Release
+# 监听 http://127.0.0.1:5279
+curl http://127.0.0.1:5279/api/health
+```
+
+### 加载浏览器扩展
+
+1. 打开 `chrome://extensions`，开启「开发者模式」
+2. 「加载已解压的扩展程序」，选 `extension/` 目录
+3. 先启动 API 服务，再点扩展图标
+
+> 扩展的 `host_permissions` 写死了 `http://127.0.0.1:5279/*`，改端口必须同步改 `extension/manifest.json`，否则请求被 CORS/权限检查拦掉。
+
+---
+
+## 架构
+
+```mermaid
+flowchart TB
+    subgraph 入口
+        CLI[Idm.Cli<br/>命令行]
+        API[Idm.Api<br/>127.0.0.1:5279]
+        EXT[Chrome 扩展<br/>MV3]
+    end
+
+    EXT -->|fetch JSON| API
+    API --> REG[JobRegistry<br/>任务表 + 并发闸门]
+    CLI --> ENG
+    REG --> ENG[DownloadEngine]
+
+    ENG --> PROBE[RemoteFileProbe<br/>HEAD + Range 探测]
+    ENG --> SCHED[SegmentScheduler<br/>工作窃取]
+    ENG --> HASH[FileHash<br/>落盘后顺序读]
+    ENG --> STORE[(IProgressStore<br/>SQLite / JSON)]
+
+    SCHED --> W1[worker 1..N]
+    SCHED --> W2[worker N]
+    W1 --> FILE[File.OpenHandle<br/>RandomAccess.WriteAsync]
+    W2 --> FILE
+```
+
+### 目录结构
+
+| 路径 | 职责 |
+|---|---|
+| `src/Idm.Core/Models/` | `DownloadJob` `Segment` `DownloadProgress` `HashSpec` |
+| `src/Idm.Core/Http/` | `RemoteFileProbe`：探测长度、`Accept-Ranges`、ETag |
+| `src/Idm.Core/Engine/` | `DownloadEngine` 主循环、`SegmentScheduler` 调度、`RateLimiter` 限速、`FileHash`、`HashDiscovery` |
+| `src/Idm.Core/Storage/` | `IProgressStore` 及 JSON / SQLite 两个实现、工厂、后端枚举 |
+| `src/Idm.Core/Grab/` | `GrabOptions` `GrabPatterns` `SiteGrabber` |
+| `src/Idm.Cli/` | 命令行入口、`GrabCommand` |
+| `src/Idm.Api/` | Minimal API、`JobRegistry`、`JobRecoveryService` |
+| `extension/` | Chrome MV3 扩展（`background.js` 为 service worker） |
+
+---
+
+## CLI
+
+```
+idm <url> [选项]
+idm --grab <url> --pattern "*.tif" [选项]
+idm --recover | --list | --prune [天数]
+```
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `-o, --output <path>` | 保存路径 | `~/Downloads/<url 文件名>` |
+| `-c, --connections <n>` | 单文件并发连接数，1–32 | 8 |
+| `-l, --limit <KB/s>` | 全局限速，0 不限 | 0 |
+| `-r, --retries <n>` | 单段最大重试次数 | 5 |
+| `-d, --state-dir <dir>` | 状态目录 | `%LOCALAPPDATA%\IdmSb\state` |
+| `--store <sqlite\|json>` | 存储后端 | `sqlite` |
+| `--db <path>` | 库文件路径 | `<state-dir>/state.db` |
+| `-H, --hash <spec>` | 期望哈希，`sha256:<hex>` / `md5:<hex>` / 纯 hex 按长度推断 | 无 |
+| `--no-verify` | 跳过下载后校验 | 校验开启 |
+| `--repair` | 哈希不一致时清空重下一次 | 关闭 |
+| `--trust-etag` | 把 32 位 hex 的 ETag 当 MD5 | 关闭 |
+| `--no-sidecar` | 不尝试 `{url}.sha256/.md5` | 尝试 |
+
+### 哈希来源优先级
+
+1. `--hash` 显式指定
+2. 响应头 `Digest`（RFC 9530/3230）/ `Content-MD5`
+3. 侧车文件 `{url}.sha256` / `.sha512` / `.md5`
+4. 都没有 → 只计算并打印实际 SHA256，不判失败
+
+`--trust-etag` 默认关闭是刻意的：S3 多段上传的 ETag 是 md5-of-md5s，nginx 的是 `mtime-size`，当 MD5 用会稳定误报。
+
+### 站点抓取
+
+```bash
+# 干跑：只列匹配项，不落盘
+idm --grab https://ftp.gnu.org/gnu/bash/ -p "*.tar.gz"
+
+# 实抓：保留站点目录结构
+idm --grab https://example.com/dem/ -p ".tif" -x "*_preview*" --download -o F:\gis\dem
+```
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `-p, --pattern` | 命中规则，逗号分隔。含 `*`/`?` 按通配符全路径匹配；不含通配符按子串匹配；以 `.` 开头视为扩展名 | 必填 |
+| `-x, --exclude` | 排除规则，优先级高于命中 | 无 |
+| `--depth <n>` | 跟进深度，0 只解析入口页 | 1 |
+| `--max-pages <n>` | 最多抓取页面数 | 200 |
+| `--max-matches <n>` | 最多收集文件数 | 500 |
+| `--all-hosts` | 允许跨主机 | 仅同站 |
+| `--delay <ms>` | 页面间请求间隔 | 150 |
+| `--download` | 真正下载 | 只列不跑 |
+
+规则别写空：空的 `--pattern` 直接报错，不做「空规则=抓全站」这种危险默认。
+
+### 退出码
+
+| 码 | 含义 |
+|---|---|
+| 0 | 成功 |
+| 1 | 参数错误 |
+| 2 | 下载/抓取失败 |
+| 130 | 用户中断（Ctrl+C，进度已保存） |
+
+---
+
+## HTTP API
+
+基址 `http://127.0.0.1:5279`。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/` | 服务信息、并发配置、存储后端描述 |
+| GET | `/api/health` | 存活探针 |
+| POST | `/api/downloads` | 提交单个任务 `{ url, fileName?, expectedHash? }` |
+| GET | `/api/downloads` | 任务列表（含进度、速率、哈希状态） |
+| GET | `/api/downloads/{id}` | 单任务 |
+| POST | `/api/downloads/{id}/cancel` | 取消 |
+| POST | `/api/downloads/{id}/resume` | 续传（含启动时探测失败的任务） |
+| POST | `/api/downloads/batch` | 批量提交 `{ urls[], directory? }` |
+| POST | `/api/grab` | 抓取干跑，只返回匹配列表 |
+
+```bash
+curl -X POST http://127.0.0.1:5279/api/downloads \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"https://example.com/data.zip","expectedHash":"sha256:9f86d0..."}'
+```
+
+任务 DTO 里 `running` 按真实 `JobStatus` 判定，排队等并发槽的任务状态仍是 `Pending`，不会谎报在跑。
+
+### 环境变量
+
+| 变量 | 作用 |
+|---|---|
+| `IDM_STATE_DIR` | 覆盖状态目录 |
+| `IDM_DB` | 覆盖库文件路径 |
+| `IDM_STORE` | `sqlite` / `json` |
+
+同一台机器跑多实例时用它隔离各自的库与下载目录。
+
+---
+
+## 浏览器扩展
+
+`extension/` 三个功能区：
+
+- **下载**：输入或读取当前标签页地址，提交给本地服务；`Alt+Shift+D` 快捷键同效
+- **抓取**：填规则与深度，先干跑看命中，再「全部下载」
+- **本页链接**：注入脚本扫描 `href`/`src`，可只筛数据类文件，勾选后批量提交
+- **任务**：轮询任务列表，停止态可点「继续」
+
+MV3 的 service worker 会休眠，所以状态全靠轮询而非长连接；`activeTab` 按需授权，避开通配所有站点。
+
+---
+
+## 状态存储
+
+默认 SQLite（`Microsoft.Data.Sqlite.Core` + 内置 `e_sqlite3`，离线可用），WAL 模式 + `busy_timeout=5000`，写事务用 `BEGIN IMMEDIATE`。
+
+```sql
+jobs(Id PK, Url, FilePath, TotalBytes, SupportsRange, ETag, LastModified,
+     Status, HashAlgorithm/Hex/Source, ActualHash, HashVerified, HashError,
+     CreatedAt, UpdatedAt, Error)
+segments(JobId, Seq, Start, End, Done, State, PK(JobId, Seq)) WITHOUT ROWID
+```
+
+`segments` 用整体 DELETE + INSERT 而非逐行 UPDATE —— 段会被切分和合并，逐行维护的复杂度不划算。时间统一存 Unix 毫秒。
+
+**为什么不用 JSON**：任务上千后，每次快照都要整份重写、启动要全目录扫描。本地 SSD 单进程实测（5000 任务 × 4 段）：
+
+| 指标 | JSON | SQLite | 倍数 |
+|---|---|---|---|
+| 5000 任务写入 | 50985 ms | 1937 ms | 26× |
+| 全量加载 | 2567 ms | 51 ms | 50× |
+| 库体积 | 4743 KB | 2100 KB | 2.3× 更小 |
+
+**迁移**：首次启动发现库为空且状态目录有 `*.json` 快照，自动导入后把原文件移到 `legacy-json/`。验证过迁移后的未完成任务能接着续传（42.6% → 100%，末尾哈希一致）。
+
+**回收**：库只增不减，用 `--prune 30` 清掉 30 天前已结束的任务。
+
+---
+
+## 关键实现决策
+
+| 问题 | 做法 | 原因 |
+|---|---|---|
+| 大文件超时 | `HttpClient.Timeout = Infinite` + 30s 读停滞超时 | 总超时会砍掉正常的长下载；不设总超时又会被「连上但不吐数据」挂死 |
+| 乱序写入 | `File.OpenHandle` + `RandomAccess.WriteAsync` | 定点写不推进共享文件指针，多 worker 无需抢锁 |
+| 乱序算哈希 | 落盘后单遍顺序读 | `IncrementalHash` 要求顺序喂数据，乱序分段根本喂不进去 |
+| 不支持 Range | 降级单连接，切段与 worker 数同时受约束 | 否则降级模式下仍在反复请求 206 |
+| 续传正确性 | 要求文件存在且长度 == `TotalBytes` | 曾出现复用失效进度产出全零文件的 bug |
+| 退出即丢进度 | `DisposeAsync` 里 `wal_checkpoint(TRUNCATE)` | 数据全躺在 `-wal` 里，不 checkpoint 就等于没落盘 |
+| 并发过多 | 任务级 `SemaphoreSlim`，默认 3 | 真实连接数是任务数 × 每任务连接数，两个一起调大会打爆对端 |
+| 同名冲突 | 批内去重加 ` (2)` 后缀，跨批次不去重 | 跨批次去重会破坏续传语义 |
+
+---
+
+## 已知限制
+
+- **API 无鉴权**：当前 CORS 是 `AllowAnyOrigin`，任何网页都能 `fetch('http://127.0.0.1:5279/api/downloads')` 往本地塞任务、写文件到任意路径。仅适合本机自用；对外暴露前必须加 token + `Origin` 校验。
+- **跨进程内存表独立**：CLI 新建的任务要等 API 重启才在它的列表里出现。库是共享的，内存表不是。
+- **纯断电可能丢最后几秒进度**：靠快照间隔（2s）与末尾哈希兜底，不保证精确到最后一段。
+- **不执行 JS、不读 robots.txt**：只解析 HTML 里的 `href`/`src`。
+- **API 批量下载平铺**：不保留站点目录结构（CLI 抓取会保留）。
+
+---
+
+## 路线图
+
+- [ ] API 鉴权（token 文件 + Origin / `Sec-Fetch-Site` 校验）
+- [ ] 抓取结果按文件大小、深度排序，支持选择性下载
+- [ ] 单写者进程或本地消息通道，解决跨进程内存表不一致
+- [ ] 失败任务的可配置退避重排，替代「开机重试全部」
