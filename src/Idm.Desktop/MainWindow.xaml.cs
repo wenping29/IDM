@@ -14,6 +14,12 @@ namespace Idm.Desktop;
 public partial class MainWindow : Window
 {
     private readonly MainViewModel _vm = new();
+
+    /// <summary>已处理过的剪贴板文本。同一段内容不重复弹框，也避免别的程序反复写剪贴板时刷屏。</summary>
+    private readonly HashSet<string> _seenClipboard = new(StringComparer.Ordinal);
+
+    private ClipboardWatcher? _clipboard;
+    private bool _promptOpen;
     private bool _closing;
 
     public MainWindow()
@@ -24,12 +30,78 @@ public partial class MainWindow : Window
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
+        _clipboard = new ClipboardWatcher(this);
+        _clipboard.TextCopied += OnClipboardText;
+
         var message = await _vm.InitializeAsync();
 
         // 只有恢复失败需要打断用户；正常情况状态栏自己会刷新成「空闲 / 活动 N 个」。
         if (message.StartsWith("载入历史任务失败", StringComparison.Ordinal))
         {
             MessageBox.Show(this, message, "IDM 下载器", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _clipboard?.Dispose();
+        _clipboard = null;
+        base.OnClosed(e);
+    }
+
+    /// <summary>
+    /// 剪贴板里出现像文件的链接时弹框确认。过滤规则在 DownloadDetector 里：
+    /// 普通网页地址一律不打扰，否则这功能一上线就会被关掉。
+    /// </summary>
+    private async void OnClipboardText(string text)
+    {
+        if (!_vm.ClipboardWatchEnabled || _promptOpen || _vm.IsBusy) return;
+
+        // 窗口处于激活状态说明用户就在本程序里操作，多半是复制进来准备粘贴到输入框，
+        // 再弹一个框只会抢走焦点、把要粘贴的内容塞进对话框。交给用户自己按回车。
+        if (IsActive)
+        {
+            Lifecycle.Write("clipboard: 窗口处于激活状态，跳过提示");
+            return;
+        }
+
+        // 上限保护：长期运行不该无限攒哈希。
+        if (_seenClipboard.Count > 500) _seenClipboard.Clear();
+        if (!_seenClipboard.Add(text)) return;
+
+        var candidates = DownloadDetector.Detect(text)
+            .Where(c => !_vm.ContainsUrl(c.Url))
+            .ToList();
+
+        if (candidates.Count == 0)
+        {
+            Lifecycle.Write("clipboard: 文本里没有新的下载候选");
+            return;
+        }
+
+        Lifecycle.Write($"clipboard: 命中 {candidates.Count} 个候选链接");
+
+        var dialog = new ClipboardPromptWindow(candidates) { Owner = this };
+
+        _promptOpen = true;
+        try
+        {
+            if (dialog.ShowDialog() != true) return;
+
+            var selected = dialog.SelectedUrls;
+            if (selected.Count == 0) return;
+
+            var (ok, message) = await _vm.AddUrlsAsync(selected, ReadConnections(), ReadRateLimit());
+            if (!ok)
+                MessageBox.Show(this, message, "IDM 下载器", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            Lifecycle.Write($"clipboard: 提示框流程异常 {ex.GetType().Name} {ex.Message}");
+        }
+        finally
+        {
+            _promptOpen = false;
         }
     }
 

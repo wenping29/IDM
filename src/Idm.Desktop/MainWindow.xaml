@@ -52,6 +52,11 @@
                 <TextBlock Grid.Row="1" Grid.Column="1" Margin="2,5,0,0"
                            FontSize="11.5" Foreground="{StaticResource SubTextBrush}"
                            Text="{Binding InputHint}" />
+                <CheckBox Grid.Row="1" Grid.Column="2" Content="监视剪贴板" Margin="10,5,0,0"
+                          HorizontalAlignment="Left" VerticalContentAlignment="Center"
+                          FontSize="11.5" Foreground="{StaticResource SubTextBrush}"
+                          IsChecked="{Binding ClipboardWatchEnabled}"
+                          ToolTip="复制到剪贴板的下载链接会自动弹框确认；普通网页链接不会打扰" />
 
                 <Grid Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="3" Margin="0,12,0,0">
                     <Grid.ColumnDefinitions>

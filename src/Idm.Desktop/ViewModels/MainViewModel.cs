@@ -38,6 +38,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private string? _notice;
     private DateTime _noticeUntil;
     private bool _isBusy;
+    private bool _clipboardWatchEnabled = true;
     private int _lastCount = -1;
     private bool _disposed;
 
@@ -113,6 +114,17 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
     public bool HasJobs => Jobs.Count > 0;
 
+    /// <summary>是否监视剪贴板。关掉后不再弹下载提示，但监听器仍挂着（开关不重建句柄）。</summary>
+    public bool ClipboardWatchEnabled
+    {
+        get => _clipboardWatchEnabled;
+        set => Set(ref _clipboardWatchEnabled, value, nameof(ClipboardWatchEnabled));
+    }
+
+    /// <summary>该地址是否已在任务列表里（含历史记录）。</summary>
+    public bool ContainsUrl(string url) =>
+        _registry.All().Any(r => string.Equals(r.Job.Url, url, StringComparison.OrdinalIgnoreCase));
+
     public async Task<string> InitializeAsync()
     {
         _timer.Start();
@@ -136,8 +148,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     }
 
     /// <summary>
-    /// 一次提交输入框里的全部链接。逐条解析（每条要探一次响应头拿真实文件名），
-    /// 单条失败不影响其余，最后汇总数量。
+    /// 一次提交输入框里的全部链接。
     /// </summary>
     public async Task<(bool Ok, string Message)> AddAsync(int connections, long limitBytesPerSecond)
     {
@@ -149,6 +160,24 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
                 ? (false, "请先粘贴下载链接，每行一个")
                 : (false, "没有识别到有效的 http / https 链接");
         }
+
+        var (ok, message) = await AddUrlsAsync(urls, connections, limitBytesPerSecond);
+        if (ok) UrlInput = string.Empty;
+        return (ok, message);
+    }
+
+    /// <summary>
+    /// 直接提交一批地址（剪贴板提示框走这里，不经过输入框）。
+    /// 逐条解析（每条要探一次响应头拿真实文件名），单条失败不影响其余，最后汇总数量。
+    /// </summary>
+    public async Task<(bool Ok, string Message)> AddUrlsAsync(
+        IReadOnlyList<string> source,
+        int connections,
+        long limitBytesPerSecond)
+    {
+        var urls = source as List<string> ?? source.ToList();
+
+        if (urls.Count == 0) return (false, "没有识别到有效的 http / https 链接");
 
         if (string.IsNullOrWhiteSpace(SaveDirectory)) return (false, "请选择保存目录");
 
@@ -206,11 +235,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
             var message = string.Join("；", parts);
 
-            if (added > 0)
-            {
-                UrlInput = string.Empty;
-                SetNotice(message);
-            }
+            if (added > 0) SetNotice(message);
 
             Refresh();
             return (added > 0, message);
