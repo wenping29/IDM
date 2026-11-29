@@ -5,6 +5,7 @@ using System.Windows.Threading;
 using Idm.Core;
 using Idm.Core.Engine;
 using Idm.Core.Jobs;
+using Idm.Core.Links;
 using Idm.Core.Models;
 using Idm.Core.Storage;
 using Idm.Desktop.Utilities;
@@ -61,7 +62,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
     // 输入框每敲一个字符都要算链接数量，粘贴几百条时重复正则会卡，缓存上一次结果。
     private string _parsedFrom = "\u0000";
-    private int _parsedCount;
+    private List<ParsedLink> _parsedLinks = new();
 
     public MainViewModel(IdmOptions? options = null)
     {
@@ -220,15 +221,42 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
     public string ActiveCountText => $"下载中 {_activeCount}";
 
-    /// <summary>输入框旁边那行小字：告诉用户这次会下几个。</summary>
-    public string InputHint => InputCount() switch
+    /// <summary>
+    /// 输入框旁边那行小字。要区分「能下的」「认得出但引擎没接的」和「根本不支持的」，
+    /// 否则用户粘贴磁力链后会看到「0 个链接」却不知道为什么。
+    /// </summary>
+    public string InputHint
     {
-        0 => "每行一个链接，可一次粘贴多个；Shift+Enter 换行",
-        1 => "1 个链接",
-        var n => $"已识别 {n} 个链接，会一起加入队列"
-    };
+        get
+        {
+            var links = ParsedInput();
+            if (links.Count == 0) return "每行一个链接，支持 HTTP / FTP / 迅雷链 / 磁力链；Shift+Enter 换行";
 
-    public string AddButtonText => InputCount() > 1 ? $"下载 {InputCount()} 个" : "下载";
+            var supported = links.Count(link => link.Support == LinkSupport.Supported);
+            var rest = links.Where(link => link.Support != LinkSupport.Supported).ToList();
+            if (rest.Count == 0) return supported == 1 ? "1 个链接" : $"已识别 {supported} 个链接，会一起加入队列";
+
+            var kinds = string.Join("、", rest.Select(link => link.KindName).Distinct().Take(3));
+
+            if (supported == 0)
+            {
+                return rest.Any(link => link.Support == LinkSupport.Pending)
+                    ? $"识别到 {links.Count} 个链接（{kinds}），当前版本还不能下载"
+                    : $"识别到 {links.Count} 个链接（{kinds}），没有可下载的地址";
+            }
+
+            return $"已识别 {supported} 个可下载链接，另有 {rest.Count} 个暂不支持（{kinds}）";
+        }
+    }
+
+    public string AddButtonText
+    {
+        get
+        {
+            var count = InputCount();
+            return count > 1 ? $"下载 {count} 个" : "下载";
+        }
+    }
 
     public bool IsBusy
     {
@@ -280,20 +308,38 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         }
     }
 
-    /// <summary>提交输入框里的全部链接。</summary>
+    /// <summary>提交输入框里的全部链接。不支持或引擎未接入的协议在这里被拦下并说明原因。</summary>
     public async Task<(bool Ok, string Message)> AddAsync()
     {
-        var urls = UrlBatch.Parse(UrlInput);
+        var links = ParsedInput();
+        var urls = links
+            .Where(link => link.Support == LinkSupport.Supported && !string.IsNullOrEmpty(link.Url))
+            .Select(link => link.Url!)
+            .ToList();
 
         if (urls.Count == 0)
         {
-            return string.IsNullOrWhiteSpace(UrlInput)
-                ? (false, "请先粘贴下载链接，每行一个")
-                : (false, "没有识别到有效的 http / https 链接");
+            if (string.IsNullOrWhiteSpace(UrlInput)) return (false, "请先粘贴下载链接，每行一个");
+
+            var pending = links
+                .Where(link => link.Support == LinkSupport.Pending)
+                .Select(link => link.KindName)
+                .Distinct()
+                .ToList();
+
+            return pending.Count > 0
+                ? (false, $"识别到 {string.Join("、", pending)} 链接，当前版本还没接入对应引擎")
+                : (false, "没有识别到可下载的链接");
         }
+
+        var unsupported = links.Count - urls.Count;
 
         var (ok, message) = await AddUrlsAsync(urls);
         if (ok) UrlInput = string.Empty;
+
+        // 混合输入时不能静默丢掉不可用的那几条，否则用户以为整批都进了队列。
+        if (ok && unsupported > 0) message += $"；另有 {unsupported} 个链接因协议未接入被跳过";
+
         return (ok, message);
     }
 
@@ -305,7 +351,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     {
         var urls = source as List<string> ?? source.ToList();
 
-        if (urls.Count == 0) return (false, "没有识别到有效的 http / https 链接");
+        if (urls.Count == 0) return (false, "没有可下载的链接");
 
         if (string.IsNullOrWhiteSpace(SaveDirectory)) return (false, "请选择保存目录");
 
@@ -670,14 +716,18 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         }
     }
 
-    private int InputCount()
+    /// <summary>解析结果按输入文本缓存：InputHint 与按钮文案都会调，不能每次都重扫。</summary>
+    private List<ParsedLink> ParsedInput()
     {
-        if (string.Equals(_parsedFrom, _urlInput, StringComparison.Ordinal)) return _parsedCount;
+        if (string.Equals(_parsedFrom, _urlInput, StringComparison.Ordinal)) return _parsedLinks;
 
         _parsedFrom = _urlInput;
-        _parsedCount = UrlBatch.Parse(_urlInput).Count;
-        return _parsedCount;
+        _parsedLinks = UrlBatch.ParseDetailed(_urlInput);
+        return _parsedLinks;
     }
+
+    /// <summary>只数当前能下的，磁力链这类「认得出但引擎没接」的不计入按钮数量。</summary>
+    private int InputCount() => ParsedInput().Count(link => link.Support == LinkSupport.Supported);
 
     /// <summary>
     /// 落盘前解决重名。文件已存在，或本次会话里已经分配过同名路径，都加序号。

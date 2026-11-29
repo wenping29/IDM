@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using Idm.Core;
 using Idm.Core.Engine;
+using Idm.Core.Links;
 using Idm.Core.Models;
 using Idm.Core.Storage;
 
@@ -136,6 +137,22 @@ catch (FormatException ex)
     Console.Error.WriteLine(ex.Message);
     return 1;
 }
+
+// 专用链（迅雷/旋风/快车）在这里还原成真实地址，与桌面端共用同一套解析规则。
+// 解不出的、或引擎还没接上的（磁力/FTP/eD2k）直接报错退出，不要带着 thunder:// 去发 HTTP 请求。
+var link = LinkParser.Parse(url);
+if (link.Support != LinkSupport.Supported || string.IsNullOrEmpty(link.Url))
+{
+    Console.Error.WriteLine($"{link.KindName} 链接当前无法下载：{link.Note ?? "格式不支持"}");
+    return 2;
+}
+
+if (!string.Equals(link.Raw, link.Url, StringComparison.Ordinal))
+{
+    Console.WriteLine($"已从{link.KindName}解出真实地址");
+}
+
+url = link.Url;
 
 var gate = new object();
 var clock = Stopwatch.StartNew();
