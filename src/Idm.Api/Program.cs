@@ -2,6 +2,7 @@ using Idm.Api;
 using Idm.Core;
 using Idm.Core.Engine;
 using Idm.Core.Grab;
+using Idm.Core.Jobs;
 using Idm.Core.Models;
 using Idm.Core.Storage;
 

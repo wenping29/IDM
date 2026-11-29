@@ -4,7 +4,7 @@ using Idm.Core.Engine;
 using Idm.Core.Models;
 using Idm.Core.Storage;
 
-namespace Idm.Api;
+namespace Idm.Core.Jobs;
 
 public sealed class JobRuntime
 {

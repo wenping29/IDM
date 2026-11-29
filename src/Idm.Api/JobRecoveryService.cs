@@ -1,4 +1,5 @@
 using Idm.Core;
+using Idm.Core.Jobs;
 
 namespace Idm.Api;
 
