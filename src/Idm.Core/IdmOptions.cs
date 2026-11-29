@@ -58,9 +58,26 @@ public sealed class IdmOptions
     /// <summary>哈希不一致时是否自动清空重下一次。</summary>
     public bool RepairOnMismatch { get; set; }
 
-    /// <summary>进度状态目录（续传元数据）。</summary>
+    /// <summary>进度状态目录（续传元数据）。JSON 后端直接放快照文件，SQLite 后端默认放 state.db。</summary>
     public string StateDirectory { get; set; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IdmSb", "state");
+
+    /// <summary>进度持久化后端。默认 SQLite：任务上千后 JSON 的目录扫描与整份重写都会拖慢启动。</summary>
+    public Storage.ProgressStoreBackend StorageBackend { get; set; } = Storage.ProgressStoreBackend.Sqlite;
+
+    /// <summary>SQLite 库文件路径。null 表示 <c>{StateDirectory}/state.db</c>。</summary>
+    public string? DatabasePath { get; set; }
+
+    /// <summary>
+    /// 首次使用 SQLite 时，把 StateDirectory 下的旧 JSON 快照导入并归档到
+    /// <c>legacy-json/</c>。关闭后升级即丢全部断点。
+    /// </summary>
+    public bool MigrateJsonOnStartup { get; set; } = true;
+
+    /// <summary>库文件实际路径。</summary>
+    public string ResolveDatabasePath() => string.IsNullOrWhiteSpace(DatabasePath)
+        ? Path.Combine(StateDirectory, "state.db")
+        : Path.GetFullPath(DatabasePath);
 
     /// <summary>启动时是否自动恢复未完成任务（Pending / Running / Paused）。</summary>
     public bool ResumeOnStartup { get; set; } = true;

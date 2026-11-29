@@ -6,12 +6,14 @@ namespace Idm.Core.Storage;
 
 /// <summary>
 /// JSON 文件持久化：每个任务一个 <c>{id}.json</c>，写临时文件再原子替换。
-/// 骨架阶段刻意不引入 SQLite —— 零依赖、可读、便于调试。
-/// 任务数上千后换成 SQLite（Microsoft.Data.Sqlite）只需替换本类实现。
+/// 零依赖、可读、便于调试，适合排查单任务状态；任务上千后请用
+/// <see cref="SqliteProgressStore"/>（启动扫描与整份重写的成本都是线性的）。
+/// 默认后端已是 SQLite，本类保留用于 <c>--store json</c> 与迁移读取。
 /// </summary>
 public sealed class JsonProgressStore : IProgressStore
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
+    /// <summary>与 <see cref="SqliteProgressStore"/> 共用：迁移时要按同一套枚举/忽略规则反序列化。</summary>
+    internal static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,

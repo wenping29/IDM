@@ -13,11 +13,21 @@ if (args.Length == 0 || args[0] is "-h" or "--help" or "/?")
     return args.Length == 0 ? 1 : 0;
 }
 
-// 恢复模式：不接 URL，直接扫状态目录把没下完的任务接着下。
-if (args[0] is "--recover" or "--list")
+// 恢复模式：不接 URL，直接扫状态库把没下完的任务接着下。
+if (args[0] is "--recover" or "--list" or "--prune")
 {
     var recoverOptions = new IdmOptions();
-    for (var i = 1; i < args.Length; i++)
+
+    // --prune 后面可以跟一个天数（可省略），不能让它落进参数循环被当成未知参数。
+    var pruneDays = 7;
+    var firstArg = 1;
+    if (args[0] == "--prune" && args.Length > 1 && int.TryParse(args[1], out var parsedDays))
+    {
+        pruneDays = Math.Max(0, parsedDays);
+        firstArg = 2;
+    }
+
+    for (var i = firstArg; i < args.Length; i++)
     {
         switch (args[i])
         {
@@ -27,13 +37,27 @@ if (args[0] is "--recover" or "--list")
             case "-c" or "--connections":
                 recoverOptions.MaxConnections = Math.Clamp(ParseInt(NextValue(args, ref i)), 1, 32);
                 break;
+            case "--store":
+                if (!TryParseBackend(NextValue(args, ref i), out var recoverBackend))
+                {
+                    Console.Error.WriteLine("--store 只接受 sqlite 或 json。");
+                    return 1;
+                }
+
+                recoverOptions.StorageBackend = recoverBackend;
+                break;
+            case "--db":
+                recoverOptions.DatabasePath = NextValue(args, ref i);
+                break;
             default:
                 Console.Error.WriteLine($"未知参数：{args[i]}");
                 return 1;
         }
     }
 
-    return await RecoverAsync(recoverOptions, listOnly: args[0] == "--list");
+    return args[0] == "--prune"
+        ? await PruneAsync(recoverOptions, pruneDays)
+        : await RecoverAsync(recoverOptions, listOnly: args[0] == "--list");
 }
 
 // 站点抓取模式：idm --grab <url> --pattern "*.tif"
@@ -68,6 +92,17 @@ try
                 break;
             case "-d" or "--state-dir":
                 options.StateDirectory = NextValue(args, ref i);
+                break;
+            case "--store":
+                if (!TryParseBackend(NextValue(args, ref i), out var storeBackend))
+                {
+                    throw new FormatException("--store 只接受 sqlite 或 json。");
+                }
+
+                options.StorageBackend = storeBackend;
+                break;
+            case "--db":
+                options.DatabasePath = NextValue(args, ref i);
                 break;
             case "-H" or "--hash":
                 if (!HashSpec.TryParse(NextValue(args, ref i), out var spec, out var hashError))
@@ -177,14 +212,20 @@ catch (Exception ex)
 
 static async Task<int> RecoverAsync(IdmOptions options, bool listOnly)
 {
-    var store = new JsonProgressStore(options.StateDirectory);
+    var store = ProgressStoreFactory.Create(options);
     var jobs = await store.LoadAllAsync();
 
-    Console.WriteLine($"状态目录：{options.StateDirectory}");
+    Console.WriteLine($"存储：{ProgressStoreFactory.Describe(store, options)}");
+
+    if (store is SqliteProgressStore { ImportedFromJson: > 0 } migrated)
+    {
+        Console.WriteLine($"已从旧 JSON 快照导入 {migrated.ImportedFromJson} 个任务，原文件归档到 legacy-json/。");
+    }
 
     if (jobs.Count == 0)
     {
         Console.WriteLine("没有任务记录。");
+        await DisposeStoreAsync(store);
         return 0;
     }
 
@@ -200,7 +241,11 @@ static async Task<int> RecoverAsync(IdmOptions options, bool listOnly)
         Console.WriteLine($"  {job.Status,-8} {job.Percent,6:F1}%  {Path.GetFileName(job.FilePath),-30}{note}");
     }
 
-    if (listOnly || unfinished.Count == 0) return 0;
+    if (listOnly || unfinished.Count == 0)
+    {
+        await DisposeStoreAsync(store);
+        return 0;
+    }
 
     await using var engine = new DownloadEngine(options, store);
 
@@ -224,6 +269,55 @@ static async Task<int> RecoverAsync(IdmOptions options, bool listOnly)
     }
 
     return failed == 0 ? 0 : 2;
+}
+
+/// <summary>SQLite 连接不释放会留 -wal 文件；JSON 实现是 no-op。</summary>
+static async ValueTask DisposeStoreAsync(IProgressStore store)
+{
+    if (store is IAsyncDisposable disposable) await disposable.DisposeAsync();
+}
+
+/// <summary>
+/// 清理已结束（Completed / Canceled）的历史任务。换到 SQLite 后库文件只增不减，
+/// 必须有个显式的回收口子，否则一年下来几万条记录全在恢复扫描里。
+/// </summary>
+static async Task<int> PruneAsync(IdmOptions options, int days)
+{
+    var store = ProgressStoreFactory.Create(options);
+    var age = TimeSpan.FromDays(days);
+    var cutoff = DateTimeOffset.Now.Subtract(age);
+
+    Console.WriteLine($"存储：{ProgressStoreFactory.Describe(store, options)}");
+    Console.WriteLine($"清理 {days} 天前已结束的任务（早于 {cutoff:yyyy-MM-dd HH:mm}）…");
+
+    try
+    {
+        int removed;
+
+        if (store is SqliteProgressStore sqlite)
+        {
+            removed = await sqlite.PruneFinishedAsync(age);
+        }
+        else
+        {
+            // JSON 没有 UpdatedAt，只能按创建时间近似判断。
+            var all = await store.LoadAllAsync();
+            var victims = all
+                .Where(j => j.Status is JobStatus.Completed or JobStatus.Canceled)
+                .Where(j => j.CreatedAt < cutoff)
+                .ToList();
+
+            foreach (var job in victims) await store.DeleteAsync(job.Id);
+            removed = victims.Count;
+        }
+
+        Console.WriteLine(removed == 0 ? "没有需要清理的任务。" : $"已清理 {removed} 个任务。");
+        return 0;
+    }
+    finally
+    {
+        await DisposeStoreAsync(store);
+    }
 }
 
 static void Render(DownloadProgress p, object gate)
@@ -261,6 +355,9 @@ static string NextValue(string[] args, ref int index)
 static int ParseInt(string text) =>
     int.TryParse(text, out var value) ? value : throw new FormatException($"无法解析为整数：{text}");
 
+static bool TryParseBackend(string text, out ProgressStoreBackend backend) =>
+    Enum.TryParse(text, ignoreCase: true, out backend) && Enum.IsDefined(backend);
+
 static void PrintUsage()
 {
     Console.WriteLine("""
@@ -269,8 +366,9 @@ static void PrintUsage()
         用法：
           idm <url> [选项]
           idm --grab <url> --pattern "*.tif" [选项]   站点抓取（详见 idm --grab --help）
-          idm --recover [选项]      续传状态目录里所有未完成任务
+          idm --recover [选项]      续传状态库里所有未完成任务
           idm --list [选项]         只列出任务状态，不下载
+          idm --prune [天数] [选项]  清理 N 天前已完成/已取消的任务（默认 7 天）
 
         选项：
           -o, --output <path>        保存路径（默认取 URL 文件名，落在 ~/Downloads）
@@ -278,6 +376,8 @@ static void PrintUsage()
           -l, --limit <KB/s>         全局限速，0 为不限
           -r, --retries <n>          单段最大重试次数（默认 5）
           -d, --state-dir <dir>      续传状态目录
+              --store <sqlite|json>  进度存储后端（默认 sqlite）
+              --db <path>            SQLite 库路径（默认 <state-dir>/state.db）
           -H, --hash <spec>          期望哈希：sha256:<hex> / md5:<hex> / 纯 hex（按长度推断）
               --no-verify            跳过下载后的哈希校验
               --repair               哈希不一致时自动清空重下一次
@@ -292,7 +392,8 @@ static void PrintUsage()
           idm https://example.com/data.zip -H sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
           idm https://example.com/map.tif -H f1c9645dbc14efddc7d8a322685f26eb --repair
 
-        续传：所有进度都记在状态目录（默认 %LOCALAPPDATA%\IdmSb\state），
+        续传：所有进度都记在状态库（默认 %LOCALAPPDATA%\IdmSb\state\state.db），
         中断后重跑同一 URL 会自动接着下；不带 URL 用 --recover 批量续传。
+        首次切换到 SQLite 时会自动导入旧的 *.json 快照并归档到 legacy-json/。
         """);
 }

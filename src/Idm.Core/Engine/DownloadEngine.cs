@@ -22,13 +22,16 @@ public sealed class DownloadEngine : IAsyncDisposable
 {
     private readonly HttpClient _http;
     private readonly bool _ownsHttpClient;
+    private readonly bool _ownsStore;
     private readonly IdmOptions _options;
     private readonly IProgressStore _store;
 
     public DownloadEngine(IdmOptions options, IProgressStore? store = null, HttpClient? httpClient = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
-        _store = store ?? new JsonProgressStore(options.StateDirectory);
+        // 不自己 new 具体实现：默认后端已经换成 SQLite，这里写死会让未传 store 的调用方落到旧存储。
+        _ownsStore = store is null;
+        _store = store ?? ProgressStoreFactory.Create(options);
 
         if (httpClient is null)
         {
@@ -42,6 +45,9 @@ public sealed class DownloadEngine : IAsyncDisposable
     }
 
     public IdmOptions Options => _options;
+
+    /// <summary>当前使用的进度存储。调用方可据此做诊断或显式释放。</summary>
+    public IProgressStore Store => _store;
 
     /// <summary>
     /// 构造默认 HttpClient。三个关键点：
@@ -672,9 +678,16 @@ public sealed class DownloadEngine : IAsyncDisposable
         return TimeSpan.FromMilliseconds(Math.Min(milliseconds * jitter, 30_000));
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         if (_ownsHttpClient) _http.Dispose();
-        return ValueTask.CompletedTask;
+
+        // 自己创建的 store 要自己关：SQLite 连接不关就不会 checkpoint，
+        // 数据全留在 -wal 里，主库文件看起来是空的（备份只拷 .db 就丢进度）。
+        // 外部传入的 store 归调用方所有，不能替它释放。
+        if (_ownsStore && _store is IAsyncDisposable disposable)
+        {
+            await disposable.DisposeAsync().ConfigureAwait(false);
+        }
     }
 }

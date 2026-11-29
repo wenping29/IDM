@@ -14,8 +14,18 @@ builder.Services.AddCors(o => o.AddDefaultPolicy(policy =>
     policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod()));
 
 var options = new IdmOptions();
+
+// 环境变量覆盖，方便同一台机器跑多个实例（各自的库/下载目录）。
+if (Environment.GetEnvironmentVariable("IDM_STATE_DIR") is { Length: > 0 } stateDir)
+    options.StateDirectory = stateDir;
+if (Environment.GetEnvironmentVariable("IDM_DB") is { Length: > 0 } dbPath)
+    options.DatabasePath = dbPath;
+if (Environment.GetEnvironmentVariable("IDM_STORE") is { Length: > 0 } storeKind
+    && Enum.TryParse<ProgressStoreBackend>(storeKind, ignoreCase: true, out var parsedStore))
+    options.StorageBackend = parsedStore;
+
 builder.Services.AddSingleton(options);
-builder.Services.AddSingleton<IProgressStore>(_ => new JsonProgressStore(options.StateDirectory));
+builder.Services.AddSingleton<IProgressStore>(_ => ProgressStoreFactory.Create(options));
 builder.Services.AddSingleton(sp => new DownloadEngine(options, sp.GetRequiredService<IProgressStore>()));
 builder.Services.AddSingleton<JobRegistry>();
 builder.Services.AddHostedService<JobRecoveryService>();
@@ -23,14 +33,15 @@ builder.Services.AddHostedService<JobRecoveryService>();
 var app = builder.Build();
 app.UseCors();
 
-app.MapGet("/", () => Results.Ok(new
+app.MapGet("/", (IProgressStore store) => Results.Ok(new
 {
     service = "idm-bridge",
     version = "0.2.0",
     endpoint = "http://127.0.0.1:5279",
     maxConnections = options.MaxConnections,
     maxConcurrentJobs = options.MaxConcurrentJobs,
-    resumeOnStartup = options.ResumeOnStartup
+    resumeOnStartup = options.ResumeOnStartup,
+    storage = ProgressStoreFactory.Describe(store, options)
 }));
 
 app.MapGet("/api/health", () => Results.Ok(new { ok = true }));
@@ -165,7 +176,8 @@ static object ToDto(JobRuntime runtime) => new
     percent = Math.Round(runtime.Job.Percent, 2),
     speed = Math.Round(runtime.Progress.BytesPerSecond, 0),
     segments = runtime.Job.Segments.Count,
-    running = !runtime.Task.IsCompleted,
+    // 排队等并发槽的任务也「在跑」，但状态还是 Pending，这里按真实状态给。
+    running = runtime.Job.Status == JobStatus.Running,
     // 前端据此决定是否显示「继续」按钮：已完成的不给，其余停止态都能重来。
     resumable = runtime.Task.IsCompleted &&
                 runtime.Job.Status is JobStatus.Pending or JobStatus.Paused or JobStatus.Failed or JobStatus.Canceled,
