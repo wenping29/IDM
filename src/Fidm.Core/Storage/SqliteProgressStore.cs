@@ -17,7 +17,11 @@ namespace Fidm.Core.Storage;
 /// </summary>
 public sealed class SqliteProgressStore : IProgressStore, IAsyncDisposable
 {
-    private const int SchemaVersion = 1;
+    /// <summary>
+    /// 1：只有 HTTP 任务。2：加 BT（Kind / infohash / piece 位图）。
+    /// 升级走「缺列就 ADD COLUMN」而不是整表重建——老库里的断点是用户真实的下载进度。
+    /// </summary>
+    private const int SchemaVersion = 2;
 
     private readonly SqliteConnection _connection;
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -89,8 +93,16 @@ public sealed class SqliteProgressStore : IProgressStore, IAsyncDisposable
             snapshot = new DownloadJob
             {
                 Id = job.Id,
+                Kind = job.Kind,
                 Url = job.Url,
                 FilePath = job.FilePath,
+                SaveDirectory = job.SaveDirectory,
+                InfoHash = job.InfoHash,
+                TorrentName = job.TorrentName,
+                PieceLength = job.PieceLength,
+                PieceCount = job.PieceCount,
+                PiecesDone = job.PiecesDone,
+                PieceBitmap = job.PieceBitmap,
                 TotalBytes = job.TotalBytes,
                 SupportsRange = job.SupportsRange,
                 ETag = job.ETag,
@@ -357,7 +369,9 @@ public sealed class SqliteProgressStore : IProgressStore, IAsyncDisposable
     private const string SelectJobColumns = """
         SELECT Id, Url, FilePath, TotalBytes, SupportsRange, ETag, LastModified, Status,
                HashAlgorithm, HashHex, HashSource, ActualHash, HashVerified, HashError,
-               CreatedAt, Error
+               CreatedAt, Error,
+               Kind, InfoHash, TorrentName, SaveDirectory, PieceLength, PieceCount,
+               PiecesDone, PieceBitmap
         FROM jobs
         """;
 
@@ -394,9 +408,20 @@ public sealed class SqliteProgressStore : IProgressStore, IAsyncDisposable
                 HashError     TEXT,
                 CreatedAt     INTEGER NOT NULL,
                 UpdatedAt     INTEGER NOT NULL,
-                Error         TEXT
+                Error         TEXT,
+                Kind          INTEGER NOT NULL DEFAULT 0,
+                InfoHash      TEXT,
+                TorrentName   TEXT,
+                SaveDirectory TEXT,
+                PieceLength   INTEGER NOT NULL DEFAULT 0,
+                PieceCount    INTEGER NOT NULL DEFAULT 0,
+                PiecesDone    INTEGER NOT NULL DEFAULT 0,
+                PieceBitmap   TEXT
             );
             """, tx);
+
+        // v1 建的库不会因为上面的 CREATE IF NOT EXISTS 多出列，必须逐列补。
+        MigrateJobColumns(tx);
 
         Execute("""
             CREATE TABLE IF NOT EXISTS segments (
@@ -419,6 +444,39 @@ public sealed class SqliteProgressStore : IProgressStore, IAsyncDisposable
         tx.Commit();
     }
 
+    /// <summary>
+    /// 给 v1 的库补齐 BT 需要的列。ADD COLUMN 是元数据操作，百万行也不重建表，
+    /// 老任务的 Kind 默认 0（HTTP），语义正好对得上。
+    /// </summary>
+    private void MigrateJobColumns(SqliteTransaction tx)
+    {
+        HashSet<string> existing;
+        using (var cmd = _connection.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = "PRAGMA table_info(jobs);";
+
+            existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read()) existing.Add(reader.GetString(1));
+        }
+
+        void Add(string name, string definition)
+        {
+            if (existing.Contains(name)) return;
+            Execute($"ALTER TABLE jobs ADD COLUMN {name} {definition};", tx);
+        }
+
+        Add("Kind", "INTEGER NOT NULL DEFAULT 0");
+        Add("InfoHash", "TEXT");
+        Add("TorrentName", "TEXT");
+        Add("SaveDirectory", "TEXT");
+        Add("PieceLength", "INTEGER NOT NULL DEFAULT 0");
+        Add("PieceCount", "INTEGER NOT NULL DEFAULT 0");
+        Add("PiecesDone", "INTEGER NOT NULL DEFAULT 0");
+        Add("PieceBitmap", "TEXT");
+    }
+
     private void UpsertJob(SqliteTransaction tx, DownloadJob job)
     {
         using var cmd = _connection.CreateCommand();
@@ -427,11 +485,15 @@ public sealed class SqliteProgressStore : IProgressStore, IAsyncDisposable
             INSERT INTO jobs (
                 Id, Url, FilePath, TotalBytes, SupportsRange, ETag, LastModified, Status,
                 HashAlgorithm, HashHex, HashSource, ActualHash, HashVerified, HashError,
-                CreatedAt, UpdatedAt, Error
+                CreatedAt, UpdatedAt, Error,
+                Kind, InfoHash, TorrentName, SaveDirectory, PieceLength, PieceCount,
+                PiecesDone, PieceBitmap
             ) VALUES (
                 $id, $url, $path, $total, $range, $etag, $lastmod, $status,
                 $halgo, $hhex, $hsrc, $actual, $verified, $herr,
-                $created, $updated, $error
+                $created, $updated, $error,
+                $kind, $infohash, $tname, $savedir, $plen, $pcount,
+                $pdone, $pbitmap
             )
             ON CONFLICT(Id) DO UPDATE SET
                 Url           = excluded.Url,
@@ -448,7 +510,15 @@ public sealed class SqliteProgressStore : IProgressStore, IAsyncDisposable
                 HashVerified  = excluded.HashVerified,
                 HashError     = excluded.HashError,
                 UpdatedAt     = excluded.UpdatedAt,
-                Error         = excluded.Error;
+                Error         = excluded.Error,
+                Kind          = excluded.Kind,
+                InfoHash      = excluded.InfoHash,
+                TorrentName   = excluded.TorrentName,
+                SaveDirectory = excluded.SaveDirectory,
+                PieceLength   = excluded.PieceLength,
+                PieceCount    = excluded.PieceCount,
+                PiecesDone    = excluded.PiecesDone,
+                PieceBitmap   = excluded.PieceBitmap;
             """;
 
         cmd.Parameters.AddWithValue("$id", job.Id);
@@ -469,6 +539,15 @@ public sealed class SqliteProgressStore : IProgressStore, IAsyncDisposable
         cmd.Parameters.AddWithValue("$created", job.CreatedAt.ToUnixTimeMilliseconds());
         cmd.Parameters.AddWithValue("$updated", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         AddNullable(cmd, "$error", job.Error);
+
+        cmd.Parameters.AddWithValue("$kind", (int)job.Kind);
+        AddNullable(cmd, "$infohash", job.InfoHash);
+        AddNullable(cmd, "$tname", job.TorrentName);
+        AddNullable(cmd, "$savedir", job.SaveDirectory);
+        cmd.Parameters.AddWithValue("$plen", job.PieceLength);
+        cmd.Parameters.AddWithValue("$pcount", job.PieceCount);
+        cmd.Parameters.AddWithValue("$pdone", job.PiecesDone);
+        AddNullable(cmd, "$pbitmap", job.PieceBitmap);
 
         cmd.ExecuteNonQuery();
     }
@@ -515,36 +594,54 @@ public sealed class SqliteProgressStore : IProgressStore, IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// 按列名取值而不是按下标：BT 那一批列是后加的，下标一改就静默串列，
+    /// 而串列的后果是把 infohash 当成文件名写进界面。
+    /// </summary>
     private static DownloadJob ReadJob(SqliteDataReader r)
     {
+        string? Text(string column) => r.IsDBNull(r.GetOrdinal(column)) ? null : r.GetString(r.GetOrdinal(column));
+
         var job = new DownloadJob
         {
-            Id = r.GetString(0),
-            Url = r.GetString(1),
-            FilePath = r.GetString(2),
-            TotalBytes = r.GetInt64(3),
-            SupportsRange = r.GetInt32(4) != 0,
-            ETag = r.IsDBNull(5) ? null : r.GetString(5),
-            LastModified = r.IsDBNull(6) ? null : r.GetString(6),
-            Status = (JobStatus)r.GetInt32(7),
-            ActualHash = r.IsDBNull(11) ? null : r.GetString(11),
-            HashVerified = r.IsDBNull(12) ? null : r.GetInt32(12) != 0,
-            HashError = r.IsDBNull(13) ? null : r.GetString(13),
-            Error = r.IsDBNull(15) ? null : r.GetString(15)
+            Id = r.GetString(r.GetOrdinal("Id")),
+            Url = r.GetString(r.GetOrdinal("Url")),
+            FilePath = r.GetString(r.GetOrdinal("FilePath")),
+            TotalBytes = r.GetInt64(r.GetOrdinal("TotalBytes")),
+            SupportsRange = r.GetInt32(r.GetOrdinal("SupportsRange")) != 0,
+            ETag = Text("ETag"),
+            LastModified = Text("LastModified"),
+            Status = (JobStatus)r.GetInt32(r.GetOrdinal("Status")),
+            ActualHash = Text("ActualHash"),
+            HashVerified = r.IsDBNull(r.GetOrdinal("HashVerified"))
+                ? null
+                : r.GetInt32(r.GetOrdinal("HashVerified")) != 0,
+            HashError = Text("HashError"),
+            Error = Text("Error"),
+            Kind = (JobKind)r.GetInt32(r.GetOrdinal("Kind")),
+            InfoHash = Text("InfoHash"),
+            TorrentName = Text("TorrentName"),
+            SaveDirectory = Text("SaveDirectory"),
+            PieceLength = r.GetInt32(r.GetOrdinal("PieceLength")),
+            PieceCount = r.GetInt32(r.GetOrdinal("PieceCount")),
+            PiecesDone = r.GetInt32(r.GetOrdinal("PiecesDone")),
+            PieceBitmap = Text("PieceBitmap")
         };
 
         // 时间以 UTC 毫秒存储，取出来转本地再交给上层显示。
-        job.CreatedAt = DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(14)).ToLocalTime();
+        job.CreatedAt = DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(r.GetOrdinal("CreatedAt"))).ToLocalTime();
 
         // 三者齐全才算一条有效的期望哈希；缺任何一项都当作「无期望值」，
         // 否则会出现 Algorithm 有值、Hex 为空的半残对象，校验时直接抛异常。
-        if (!r.IsDBNull(8) && !r.IsDBNull(9))
+        var algorithm = Text("HashAlgorithm");
+        var hex = Text("HashHex");
+        if (algorithm is not null && hex is not null)
         {
             job.ExpectedHash = new HashSpec
             {
-                Algorithm = r.GetString(8),
-                Hex = r.GetString(9),
-                Source = r.IsDBNull(10) ? "user" : r.GetString(10)
+                Algorithm = algorithm,
+                Hex = hex,
+                Source = Text("HashSource") ?? "user"
             };
         }
 

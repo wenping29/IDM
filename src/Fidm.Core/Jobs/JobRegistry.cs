@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
 using Fidm.Core;
 using Fidm.Core.Engine;
+using Fidm.Core.Links;
 using Fidm.Core.Models;
 using Fidm.Core.Storage;
+using Fidm.Core.BitTorrent;
 
 namespace Fidm.Core.Jobs;
 
@@ -29,7 +31,7 @@ public sealed record RecoverySummary(int Scanned, int Resumed, int Skipped, int 
 /// </summary>
 public sealed class JobRegistry : IAsyncDisposable
 {
-    private readonly DownloadEngine _engine;
+    private readonly TransferEngine _engine;
     private readonly IProgressStore _store;
     private readonly FidmOptions _options;
 
@@ -47,7 +49,7 @@ public sealed class JobRegistry : IAsyncDisposable
 
     private int _stopped;
 
-    public JobRegistry(DownloadEngine engine, IProgressStore store, FidmOptions options)
+    public JobRegistry(TransferEngine engine, IProgressStore store, FidmOptions options)
     {
         _engine = engine ?? throw new ArgumentNullException(nameof(engine));
         _store = store ?? throw new ArgumentNullException(nameof(store));
@@ -106,9 +108,8 @@ public sealed class JobRegistry : IAsyncDisposable
             {
                 // 必须重新探测：服务器的 ETag / 长度 / Range 支持都可能变了，
                 // 直接拿旧快照续传会拼出两个版本的混合文件。
-                var job = await _engine
-                    .PrepareAsync(entry.Url, entry.FilePath, entry.ExpectedHash, ct)
-                    .ConfigureAwait(false);
+                // BT 任务则由门面按 Kind 转给 BT 引擎，用保存目录 + infohash 复原。
+                var job = await _engine.PrepareSavedAsync(entry, ct).ConfigureAwait(false);
 
                 Enqueue(job);
                 resumed++;
@@ -137,9 +138,7 @@ public sealed class JobRegistry : IAsyncDisposable
         if (!_jobs.TryGetValue(id, out var runtime)) return null;
         if (!runtime.Task.IsCompleted) return runtime;
 
-        var job = await _engine
-            .PrepareAsync(runtime.Job.Url, runtime.Job.FilePath, runtime.Job.ExpectedHash, ct)
-            .ConfigureAwait(false);
+        var job = await _engine.PrepareSavedAsync(runtime.Job, ct).ConfigureAwait(false);
 
         return Enqueue(job);
     }
@@ -152,15 +151,22 @@ public sealed class JobRegistry : IAsyncDisposable
     /// </summary>
     public int ScheduleBatch(IReadOnlyList<string> urls, string? directory)
     {
-        var targets = urls
-            .Where(url => Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
-                          (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
-            .Select(url => url.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Take(MaxBatchSize)
-            .ToArray();
+        // 走 LinkParser 而不是 Uri.TryCreate：磁力链也是 Uri，但它没有「文件名」可平铺，
+        // 而且专用链要在这里就还原成真实地址，否则批量里混进的迅雷链会被静默丢掉。
+        var targets = new List<string>(Math.Min(urls.Count, MaxBatchSize));
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        if (targets.Length == 0) return 0;
+        foreach (var raw in urls)
+        {
+            if (targets.Count >= MaxBatchSize) break;
+
+            var link = LinkParser.Parse(raw);
+            if (link.Support != LinkSupport.Supported || string.IsNullOrWhiteSpace(link.Url)) continue;
+
+            if (seen.Add(link.Url)) targets.Add(link.Url);
+        }
+
+        if (targets.Count == 0) return 0;
 
         // 批内去重目标路径：200 个 URL 可能解析出同一个文件名（?page=1、?page=2 这种），
         // 平铺到同一目录就会多个任务抢同一个文件，最终 IOException。跨批次不去重，
@@ -175,7 +181,14 @@ public sealed class JobRegistry : IAsyncDisposable
 
                 try
                 {
-                    var target = directory is null ? null : TargetFor(directory, url, usedTargets);
+                    // BT 的落盘结构由种子决定，只能给根目录；再拼一层 dname 就变成
+                    // downloads/name/name/ 了。
+                    var target = directory is null
+                        ? null
+                        : TorrentSources.LooksLikeTorrent(url)
+                            ? directory
+                            : TargetFor(directory, url, usedTargets);
+
                     await SubmitAsync(url, target, null, CancellationToken.None).ConfigureAwait(false);
                 }
                 catch
@@ -185,7 +198,7 @@ public sealed class JobRegistry : IAsyncDisposable
             }
         }, CancellationToken.None);
 
-        return targets.Length;
+        return targets.Count;
     }
 
     /// <summary>把 URL 落到目录下，只保留文件名 —— 抓取场景的目录结构已由调用方决定。</summary>

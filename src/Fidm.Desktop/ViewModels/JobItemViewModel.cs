@@ -232,9 +232,15 @@ public sealed class JobItemViewModel : INotifyPropertyChanged
         ShowProgress = job.Status is JobStatus.Running or JobStatus.Pending or JobStatus.Paused;
         if (job.Status == JobStatus.Completed) PercentText = string.Empty;
 
+        // BT 的「分段数」没有意义，改成「已完成块数 / 总块数 + 当前连接数」，
+        // 这是判断「是在下还是没找到节点」的唯一依据。
+        var kindLine = job.IsBitTorrent && job.PieceCount > 0
+            ? $"BT · {job.PiecesDone}/{job.PieceCount} 块 · 连接 {progress.ActiveConnections}"
+            : job.IsBitTorrent ? "BT · 等待元数据" : string.Empty;
+
         Detail = job.Error is { Length: > 0 } error
-            ? $"{job.Url}\n{SizeText}\n{error}"
-            : $"{job.Url}\n{SizeText}";
+            ? $"{job.Url}\n{SizeText}\n{kindLine}\n{error}"
+            : $"{job.Url}\n{SizeText}\n{kindLine}".TrimEnd();
 
         var completed = runtime.Task.IsCompleted;
         CanCancel = !completed && job.Status is JobStatus.Running or JobStatus.Pending;

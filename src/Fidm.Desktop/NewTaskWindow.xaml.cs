@@ -53,6 +53,31 @@ public partial class NewTaskWindow : Window
         if (dialog.ShowDialog(this) == true) _vm.SaveDirectory = dialog.FolderName;
     }
 
+    /// <summary>
+    /// 选本地种子。只往输入框里追加绝对路径，识别与入队仍走 AddAsync，
+    /// 这样「种子 + 磁力 + 普通链接混在一批」的处理规则只有一套。
+    /// </summary>
+    private void OnPickTorrentClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "选择种子文件",
+            Filter = "种子文件 (*.torrent)|*.torrent|所有文件 (*.*)|*.*",
+            Multiselect = true,
+            CheckFileExists = true
+        };
+
+        if (dialog.ShowDialog(this) != true) return;
+
+        var appended = string.Join(Environment.NewLine, dialog.FileNames);
+        UrlBox.Text = string.IsNullOrWhiteSpace(UrlBox.Text)
+            ? appended
+            : UrlBox.Text.TrimEnd() + Environment.NewLine + appended;
+
+        UrlBox.CaretIndex = UrlBox.Text.Length;
+        UrlBox.Focus();
+    }
+
     private async Task SubmitAsync()
     {
         // 空输入也要走一遍 AddAsync：它给出的提示比这里手写的更准确（区分空输入和没有有效链接）。

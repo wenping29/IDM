@@ -12,7 +12,8 @@ public sealed record ParsedLink
     public required LinkKind Kind { get; init; }
 
     /// <summary>
-    /// 可直接交给 HTTP 引擎的地址。专用链解开后就是原始地址；magnet / eD2k 为 null。
+    /// 可直接交给传输门面的地址：专用链解开后是原始地址，magnet 是它自己，
+    /// .torrent 是本地绝对路径。只有 eD2k 这类「认得出但不支持」的为 null。
     /// </summary>
     public string? Url { get; init; }
 
@@ -39,6 +40,7 @@ public sealed record ParsedLink
         LinkKind.Http => "HTTP",
         LinkKind.Ftp => "FTP",
         LinkKind.Magnet => "磁力",
+        LinkKind.Torrent => "种子",
         LinkKind.Thunder => "迅雷链",
         LinkKind.Qqdl => "旋风链",
         LinkKind.Flashget => "快车链",

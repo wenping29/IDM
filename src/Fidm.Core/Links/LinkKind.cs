@@ -9,8 +9,11 @@ public enum LinkKind
     /// <summary>ftp，需要单独的 FTP 客户端（FTP 没有 Range，只能单连接 REST 续传）。</summary>
     Ftp,
 
-    /// <summary>magnet:?xt=urn:btih:…，需要 BitTorrent 引擎。</summary>
+    /// <summary>magnet:?xt=urn:btih:…，交给 BT 引擎。</summary>
     Magnet,
+
+    /// <summary>本地 .torrent 文件路径。同样交给 BT 引擎，只是元数据现成、不用等节点。</summary>
+    Torrent,
 
     /// <summary>迅雷专用链，本身不是协议，解码后一般落到 http 或 ftp。</summary>
     Thunder,

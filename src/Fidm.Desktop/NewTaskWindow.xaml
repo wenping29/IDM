@@ -18,8 +18,15 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <TextBlock Grid.Row="0" Text="下载链接（每行一个）" FontSize="12"
-                   Foreground="{DynamicResource SubTextBrush}" Margin="0,0,0,5" />
+        <Grid Grid.Row="0" Margin="0,0,0,5">
+            <TextBlock Text="下载链接（每行一个，支持 HTTP / 磁力 / 种子文件）" FontSize="12"
+                       VerticalAlignment="Center"
+                       Foreground="{DynamicResource SubTextBrush}" />
+            <Button Content="选择 .torrent…" HorizontalAlignment="Right" VerticalAlignment="Center"
+                    FontSize="11.5" Height="26" Padding="10,0" Style="{StaticResource GhostButton}"
+                    ToolTip="把本地种子文件加入输入框，可与其它链接一起提交"
+                    Click="OnPickTorrentClick" />
+        </Grid>
 
         <TextBox x:Name="UrlBox" Grid.Row="1" Height="150"
                  Style="{StaticResource MultiLineInputBox}"

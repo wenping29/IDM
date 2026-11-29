@@ -3,8 +3,12 @@ using Fidm.Core;
 using Fidm.Core.Engine;
 using Fidm.Core.Grab;
 using Fidm.Core.Jobs;
+using Fidm.Core.Links;
 using Fidm.Core.Models;
 using Fidm.Core.Storage;
+
+// ASP.NET Core 的路由库里也有个 LinkParser，这里必须显式指明用哪一个。
+using LinkParser = Fidm.Core.Links.LinkParser;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -30,6 +34,17 @@ if (Environment.GetEnvironmentVariable("FIDM_DOWNLOAD_DIR") is { Length: > 0 } d
     options.DownloadDirectory = downloadDir;
 if (int.TryParse(Environment.GetEnvironmentVariable("FIDM_MAX_CONNECTIONS"), out var maxConn) && maxConn > 0)
     options.MaxConnections = Math.Clamp(maxConn, 1, 32);
+
+// 服务端限速（字节/秒），0 或不设为不限。部署在按流量计费的机器上时靠它兜底。
+if (long.TryParse(Environment.GetEnvironmentVariable("FIDM_MAX_BPS"), out var maxBps) && maxBps >= 0)
+    options.MaxBytesPerSecond = maxBps;
+
+// BT 监听端口与 DHT 开关，容器里端口映射要跟这里一致。
+if (int.TryParse(Environment.GetEnvironmentVariable("FIDM_BT_PORT"), out var btPort) && btPort >= 0)
+    options.BtListenPort = Math.Clamp(btPort, 0, 65535);
+if (Environment.GetEnvironmentVariable("FIDM_BT_DHT") is { Length: > 0 } dht
+    && bool.TryParse(dht, out var dhtEnabled))
+    options.BtEnableDht = dhtEnabled;
 if (Environment.GetEnvironmentVariable("FIDM_STORE") is { Length: > 0 } storeKind
     && Enum.TryParse<ProgressStoreBackend>(storeKind, ignoreCase: true, out var parsedStore))
     options.StorageBackend = parsedStore;
@@ -39,7 +54,8 @@ Directory.CreateDirectory(options.DownloadDirectory);
 
 builder.Services.AddSingleton(options);
 builder.Services.AddSingleton<IProgressStore>(_ => ProgressStoreFactory.Create(options));
-builder.Services.AddSingleton(sp => new DownloadEngine(options, sp.GetRequiredService<IProgressStore>()));
+// 门面自己按来源路由到 HTTP / BT 引擎；两个引擎共用同一个 store 实例。
+builder.Services.AddSingleton(sp => new TransferEngine(options, sp.GetRequiredService<IProgressStore>()));
 builder.Services.AddSingleton<JobRegistry>();
 builder.Services.AddHostedService<JobRecoveryService>();
 
@@ -55,7 +71,14 @@ app.MapGet("/", (IProgressStore store) => Results.Ok(new
     maxConnections = options.MaxConnections,
     maxConcurrentJobs = options.MaxConcurrentJobs,
     resumeOnStartup = options.ResumeOnStartup,
-    storage = ProgressStoreFactory.Describe(store, options)
+    storage = ProgressStoreFactory.Describe(store, options),
+    bitTorrent = new
+    {
+        enabled = true,
+        listenPort = options.BtListenPort,
+        dht = options.BtEnableDht,
+        metadataTimeoutSeconds = (int)options.BtMetadataTimeout.TotalSeconds
+    }
 }));
 
 app.MapGet("/api/health", () => Results.Ok(new { ok = true }));
@@ -65,12 +88,17 @@ app.MapPost("/api/downloads", async (DownloadRequest request, JobRegistry regist
     if (string.IsNullOrWhiteSpace(request.Url))
         return Results.BadRequest(new { error = "url 不能为空" });
 
-    if (!Uri.TryCreate(request.Url, UriKind.Absolute, out var uri) ||
-        (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
-        return Results.BadRequest(new { error = "只接受 http/https 绝对地址" });
+    // 与 CLI / 桌面端共用同一套解析：磁力链、.torrent、迅雷/旋风/快车链都在这里归一化，
+    // 否则扩展送来的 thunder:// 会被当成未知协议直接 400。
+    var link = LinkParser.Parse(request.Url);
+    if (link.Support != LinkSupport.Supported || string.IsNullOrWhiteSpace(link.Url))
+        return Results.BadRequest(new { error = $"{link.KindName} 链接无法下载：{link.Note ?? "格式不支持"}" });
+
+    var isTorrent = link.Kind is LinkKind.Magnet or LinkKind.Torrent ||
+                    link.Url.EndsWith(".torrent", StringComparison.OrdinalIgnoreCase);
 
     HashSpec? expectedHash = null;
-    if (!string.IsNullOrWhiteSpace(request.ExpectedHash))
+    if (!isTorrent && !string.IsNullOrWhiteSpace(request.ExpectedHash))
     {
         if (!HashSpec.TryParse(request.ExpectedHash, out var parsed, out var hashError))
             return Results.BadRequest(new { error = hashError });
@@ -80,7 +108,10 @@ app.MapPost("/api/downloads", async (DownloadRequest request, JobRegistry regist
 
     try
     {
-        var runtime = await registry.SubmitAsync(request.Url, request.FileName, expectedHash, ct);
+        // BT 只接受「保存根目录」；FileName 是文件全路径语义，给 BT 会把目录拼成奇怪的名字。
+        var target = isTorrent ? request.Directory : request.FileName;
+
+        var runtime = await registry.SubmitAsync(link.Url, target, expectedHash, ct);
         return Results.Ok(ToDto(runtime));
     }
     catch (Exception ex)
@@ -181,6 +212,7 @@ app.Run();
 static object ToDto(JobRuntime runtime) => new
 {
     id = runtime.Job.Id,
+    kind = runtime.Job.Kind.Label(),
     url = runtime.Job.Url,
     file = runtime.Job.FilePath,
     status = runtime.Job.Status.ToString(),
@@ -190,6 +222,11 @@ static object ToDto(JobRuntime runtime) => new
     percent = Math.Round(runtime.Job.Percent, 2),
     speed = Math.Round(runtime.Progress.BytesPerSecond, 0),
     segments = runtime.Job.Segments.Count,
+    // BT 侧：节点数与分块进度，HTTP 任务这两项恒为 0。
+    infoHash = runtime.Job.InfoHash,
+    pieces = runtime.Job.PieceCount,
+    piecesDone = runtime.Job.PiecesDone,
+    peers = runtime.Progress.ActiveConnections,
     // 排队等并发槽的任务也「在跑」，但状态还是 Pending，这里按真实状态给。
     running = runtime.Job.Status == JobStatus.Running,
     // 前端据此决定是否显示「继续」按钮：已完成的不给，其余停止态都能重来。

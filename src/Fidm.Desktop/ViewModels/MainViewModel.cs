@@ -20,7 +20,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 {
     private readonly FidmOptions _options;
     private readonly IProgressStore _store;
-    private readonly DownloadEngine _engine;
+    private readonly TransferEngine _engine;
     private readonly JobRegistry _registry;
     private readonly DispatcherTimer _timer;
     private readonly DispatcherTimer _netTimer;
@@ -68,7 +68,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     {
         _options = options ?? new FidmOptions();
         _store = ProgressStoreFactory.Create(_options);
-        _engine = new DownloadEngine(_options, _store);
+        _engine = new TransferEngine(_options, _store);
         _registry = new JobRegistry(_engine, _store, _options);
         _storeDescription = ProgressStoreFactory.Describe(_store, _options);
         _saveDirectory = _options.DownloadDirectory;
@@ -230,7 +230,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         get
         {
             var links = ParsedInput();
-            if (links.Count == 0) return "每行一个链接，支持 HTTP / FTP / 迅雷链 / 磁力链；Shift+Enter 换行";
+            if (links.Count == 0) return "每行一个链接，支持 HTTP / 磁力 / 种子文件 / 迅雷链；Shift+Enter 换行";
 
             var supported = links.Count(link => link.Support == LinkSupport.Supported);
             var rest = links.Where(link => link.Support != LinkSupport.Supported).ToList();

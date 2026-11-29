@@ -21,7 +21,8 @@ public static partial class LinkParser
         @"(?:https?|ftp)://[^\s""'<>`\u3000-\u303F\uFF00-\uFFEF]+" +
         @"|magnet:\?[^\s""'<>`\u3000-\u303F\uFF00-\uFFEF]+" +
         @"|(?:thunder|qqdl|flashget)://[A-Za-z0-9+/=\-_]+" +
-        @"|ed2k://[^\s""'<>`]+",
+        @"|ed2k://[^\s""'<>`]+" +
+        @"|(?:[A-Za-z]:[\\/]|\\\\)[^\s""'<>|*?\r\n]+\.torrent",
         RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex LinkPattern();
 
@@ -67,6 +68,7 @@ public static partial class LinkParser
         if (Starts(text, "qqdl://")) return ParseWrapped(text, LinkKind.Qqdl, "qqdl://");
         if (Starts(text, "flashget://")) return ParseWrapped(text, LinkKind.Flashget, "flashget://");
         if (Starts(text, "ed2k://")) return ParseEd2k(text);
+        if (TryParseTorrentPath(text, out var torrentLink)) return torrentLink;
 
         if (Uri.TryCreate(text, UriKind.Absolute, out var uri))
         {
@@ -129,11 +131,47 @@ public static partial class LinkParser
         {
             Raw = raw,
             Kind = LinkKind.Magnet,
+            Url = raw,
             InfoHash = hash,
             FileName = name,
-            Support = LinkSupport.Pending,
-            Note = hash is null ? "磁力链接缺少可用的 btih" : "需要 BT 引擎"
+            Support = hash is null ? LinkSupport.Invalid : LinkSupport.Supported,
+            Note = hash is null ? "磁力链接缺少可用的 btih" : "BT 磁力链，需要节点交换元数据"
         };
+    }
+
+    /// <summary>
+    /// 本地 .torrent 路径。不做「内容是不是 bencode」的校验：那是引擎的活，
+    /// 这里只要求「绝对路径 + .torrent 后缀 + 文件存在」，避免把说明文字里的路径当链接。
+    /// </summary>
+    private static bool TryParseTorrentPath(string text, out ParsedLink link)
+    {
+        link = null!;
+
+        if (!text.EndsWith(".torrent", StringComparison.OrdinalIgnoreCase)) return false;
+
+        string full;
+        try
+        {
+            full = Path.GetFullPath(text);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+
+        if (!File.Exists(full)) return false;
+
+        link = new ParsedLink
+        {
+            Raw = text,
+            Kind = LinkKind.Torrent,
+            Url = full,
+            FileName = Path.GetFileName(full),
+            Support = LinkSupport.Supported,
+            Note = "种子文件"
+        };
+
+        return true;
     }
 
     /// <summary>

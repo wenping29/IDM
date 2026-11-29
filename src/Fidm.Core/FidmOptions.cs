@@ -109,4 +109,46 @@ public sealed class FidmOptions
     /// 单盘机或无写权限时才退回 <c>~/Downloads</c>，规则见 <see cref="DefaultDownloadDirectory"/>。
     /// </summary>
     public string DownloadDirectory { get; set; } = DefaultDownloadDirectory.Resolve();
+
+    // ---------- BitTorrent ----------
+
+    /// <summary>
+    /// BT 监听端口。0 交给系统分配；被占用时会自动退回 0。
+    /// 固定的入站端口能显著提升连通率，默认值取 BT 传统区间首个端口。
+    /// </summary>
+    public int BtListenPort { get; set; } = 6881;
+
+    /// <summary>是否启用 DHT。magnet 没有 tracker 时全靠它找节点，关掉基本等于下不动。</summary>
+    public bool BtEnableDht { get; set; } = true;
+
+    /// <summary>单个 BT 任务的最大连接数。MonoTorrent 默认 60，再多主要是抢上传槽。</summary>
+    public int BtMaxConnections { get; set; } = 60;
+
+    /// <summary>
+    /// BT 上传限速（字节/秒，0 不限）。下载自己的文件时也在给别的节点传，
+    /// 不限上行会把家用宽带的上传打满，连带拖慢下载。
+    /// </summary>
+    public int BtMaxUploadBytesPerSecond { get; set; } = 32 * 1024;
+
+    /// <summary>
+    /// magnet 等待元数据（BEP 9）的上限。超过就判失败——没有节点的种子等多久都还是 0%。
+    /// 设 0 表示无限等待。
+    /// </summary>
+    public TimeSpan BtMetadataTimeout { get; set; } = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// 是否尝试 UPnP / NAT-PMP 端口映射。默认关闭：会在局域网里广播，
+    /// 企业网关上常被当成异常流量，收益又不稳定。
+    /// </summary>
+    public bool BtAllowPortForwarding { get; set; }
+
+    /// <summary>
+    /// BT 缓存目录（fastresume、磁力元数据、种子副本）。null 表示
+    /// <c>{StateDirectory}/bt</c>。这几样都是「丢了就重下」的性质，但留着能免掉整盘重校验。
+    /// </summary>
+    public string? BtCacheDirectory { get; set; }
+
+    public string ResolveBtCacheDirectory() => string.IsNullOrWhiteSpace(BtCacheDirectory)
+        ? Path.Combine(StateDirectory, "bt")
+        : Path.GetFullPath(BtCacheDirectory!);
 }

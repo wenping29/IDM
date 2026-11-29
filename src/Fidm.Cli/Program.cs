@@ -38,6 +38,10 @@ if (args[0] is "--recover" or "--list" or "--prune")
             case "-c" or "--connections":
                 recoverOptions.MaxConnections = Math.Clamp(ParseInt(NextValue(args, ref i)), 1, 32);
                 break;
+            case "-l" or "--limit":
+                // 续传常常是「夜间补完」，限速比重新入队时更需要。
+                recoverOptions.MaxBytesPerSecond = Math.Max(0, ParseInt(NextValue(args, ref i))) * 1024L;
+                break;
             case "--store":
                 if (!TryParseBackend(NextValue(args, ref i), out var recoverBackend))
                 {
@@ -125,6 +129,20 @@ try
             case "--no-sidecar":
                 options.TrySidecarHash = false;
                 break;
+            case "--bt-port":
+                options.BtListenPort = Math.Clamp(ParseInt(NextValue(args, ref i)), 0, 65535);
+                break;
+            case "--no-dht":
+                options.BtEnableDht = false;
+                break;
+            case "--bt-metadata-timeout":
+                // 单位秒，0 表示无限等待（冷门种子可能要几十分钟才有节点）
+                options.BtMetadataTimeout = TimeSpan.FromSeconds(Math.Max(0, ParseInt(NextValue(args, ref i))));
+                break;
+            case "--bt-upload":
+                // 单位 KB/s
+                options.BtMaxUploadBytesPerSecond = Math.Max(0, ParseInt(NextValue(args, ref i))) * 1024;
+                break;
             default:
                 Console.Error.WriteLine($"未知参数：{args[i]}");
                 PrintUsage();
@@ -147,9 +165,12 @@ if (link.Support != LinkSupport.Supported || string.IsNullOrEmpty(link.Url))
     return 2;
 }
 
-if (!string.Equals(link.Raw, link.Url, StringComparison.Ordinal))
+// 只有专用链是把别的地址包了一层，才值得提示「已解出」；
+// .torrent 本地路径会被规范化成绝对路径，那不是解码，说了反而让人以为输错了。
+if (link.Kind is LinkKind.Thunder or LinkKind.Qqdl or LinkKind.Flashget
+    && !string.Equals(link.Raw, link.Url, StringComparison.Ordinal))
 {
-    Console.WriteLine($"已从{link.KindName}解出真实地址");
+    Console.WriteLine($"已从{link.KindName}解出真实地址：{link.Url}");
 }
 
 url = link.Url;
@@ -157,7 +178,7 @@ url = link.Url;
 var gate = new object();
 var clock = Stopwatch.StartNew();
 
-await using var engine = new DownloadEngine(options);
+await using var engine = new TransferEngine(options);
 
 engine.StageChanged += message =>
 {
@@ -178,6 +199,10 @@ Console.CancelKeyPress += (_, e) =>
 };
 
 Console.WriteLine($"目标：{url}");
+if (link.Kind is LinkKind.Magnet or LinkKind.Torrent)
+{
+    Console.WriteLine($"类型：BT（{link.KindName}）   端口：{options.BtListenPort}   DHT：{(options.BtEnableDht ? "开" : "关")}");
+}
 Console.WriteLine($"并发：{options.MaxConnections}   限速：{(options.MaxBytesPerSecond > 0 ? options.MaxBytesPerSecond / 1024 + " KB/s" : "不限")}   校验：{(options.VerifyEnabled ? "开" : "关")}");
 if (expectedHash is not null)
 {
@@ -194,7 +219,16 @@ try
     Console.WriteLine();
     Console.WriteLine($"完成：{job.FilePath}");
     Console.WriteLine($"大小：{Human(job.TotalBytes)}   耗时：{clock.Elapsed:hh\\:mm\\:ss}   平均：{Human((long)(job.TotalBytes / Math.Max(clock.Elapsed.TotalSeconds, 0.001)))}/s");
-    Console.WriteLine($"分段：{job.Segments.Count} 段   支持 Range：{(job.SupportsRange ? "是" : "否（已降级单连接）")}");
+
+    if (job.IsBitTorrent)
+    {
+        Console.WriteLine($"BT：{job.TorrentName}   信息哈希 {job.InfoHash}");
+        Console.WriteLine($"分块：{job.PieceCount} 块 × {Human(job.PieceLength)}   已下 {job.PiecesDone} 块");
+    }
+    else
+    {
+        Console.WriteLine($"分段：{job.Segments.Count} 段   支持 Range：{(job.SupportsRange ? "是" : "否（已降级单连接）")}");
+    }
 
     if (job.ExpectedHash is not null)
     {
@@ -211,6 +245,10 @@ try
     else if (job.ActualHash is not null)
     {
         Console.WriteLine($"校验：未提供期望值，已记录实际哈希 {job.ActualHash}");
+    }
+    else if (job.IsBitTorrent)
+    {
+        Console.WriteLine("校验：每块 SHA1 在写入时已由 BT 引擎核对，无需再算全文件哈希。");
     }
 
     return 0;
@@ -255,7 +293,7 @@ static async Task<int> RecoverAsync(FidmOptions options, bool listOnly)
     foreach (var job in jobs)
     {
         var note = job.Error is null ? string.Empty : $"  {job.Error}";
-        Console.WriteLine($"  {job.Status,-8} {job.Percent,6:F1}%  {Path.GetFileName(job.FilePath),-30}{note}");
+        Console.WriteLine($"  {job.Status,-8} {job.Kind.Label(),-4} {job.Percent,6:F1}%  {Path.GetFileName(job.FilePath),-30}{note}");
     }
 
     if (listOnly || unfinished.Count == 0)
@@ -264,7 +302,7 @@ static async Task<int> RecoverAsync(FidmOptions options, bool listOnly)
         return 0;
     }
 
-    await using var engine = new DownloadEngine(options, store);
+    await using var engine = new TransferEngine(options, store);
 
     var failed = 0;
     foreach (var saved in unfinished)
@@ -274,8 +312,9 @@ static async Task<int> RecoverAsync(FidmOptions options, bool listOnly)
 
         try
         {
-            var job = await engine.PrepareAsync(saved.Url, saved.FilePath, saved.ExpectedHash);
-            var finished = await engine.RunAsync(job);
+            var job = await engine.PrepareSavedAsync(saved);
+            await engine.RunAsync(job);
+            var finished = job;
             Console.WriteLine($"完成：{finished.FilePath}  {finished.Percent:F1}%");
         }
         catch (Exception ex)
@@ -381,7 +420,7 @@ static void PrintUsage()
         fidm — 分段下载器（.NET 8 骨架）
 
         用法：
-          fidm <url> [选项]
+          fidm <url|magnet|.torrent> [选项]
           fidm --grab <url> --pattern "*.tif" [选项]   站点抓取（详见 fidm --grab --help）
           fidm --recover [选项]      续传状态库里所有未完成任务
           fidm --list [选项]         只列出任务状态，不下载
@@ -400,12 +439,23 @@ static void PrintUsage()
               --repair               哈希不一致时自动清空重下一次
               --trust-etag           把纯 32 位 hex 的 ETag 当 MD5（S3 多段上传会误判，慎用）
               --no-sidecar           不自动尝试 {url}.sha256 / .md5 侧车文件
+              --bt-port <n>          BT 监听端口（默认 6881，0 为系统分配）
+              --no-dht               关闭 DHT（magnet 没有 tracker 时会找不到节点）
+              --bt-metadata-timeout <秒>  magnet 等元数据的上限，0 为无限（默认 120）
+              --bt-upload <KB/s>     BT 上传限速，0 为不限（默认 32）
 
         哈希来源优先级：--hash 指定 > 响应头 Digest / Content-MD5 > 侧车文件。
         没有期望值时会计算并打印实际 SHA256，方便事后核对。
+        BT 任务不需要 --hash：每个 piece 写入时都用种子里的 SHA1 校验过。
+
+        BT：直接给 magnet: 链接或 .torrent 路径；http(s) 上以 .torrent 结尾的地址
+        会先取种子再按 BT 下载。下载完成后停止做种。进度与 fastresume 记在
+        <state-dir>/bt，中断后重跑同一条命令会接着下，不会整盘重新校验。
 
         示例：
           fidm https://example.com/big.iso -o D:\iso\big.iso -c 16
+          fidm "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567" -o D:\bt
+          fidm D:\torrents\ubuntu.torrent -o D:\bt
           fidm https://example.com/data.zip -H sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
           fidm https://example.com/map.tif -H f1c9645dbc14efddc7d8a322685f26eb --repair
 
