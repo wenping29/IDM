@@ -247,6 +247,24 @@ button.ghost:hover {
   color: var(--ok);
 }
 
+.job-state.paused {
+  color: var(--muted);
+}
+
+.job-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+button.tiny {
+  padding: 0 6px;
+  font-size: 10px;
+  line-height: 16px;
+  border-radius: 4px;
+}
+
 .track {
   height: 4px;
   background: var(--track);
@@ -264,4 +282,29 @@ button.ghost:hover {
   margin-top: 4px;
   font-size: 11px;
   color: var(--muted);
+}
+
+.hash-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 16px;
+  vertical-align: middle;
+}
+
+.hash-badge.ok {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+}
+
+.hash-badge.bad {
+  color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 14%, transparent);
+}
+
+.hash-badge.pending {
+  color: var(--muted);
+  background: var(--border);
 }

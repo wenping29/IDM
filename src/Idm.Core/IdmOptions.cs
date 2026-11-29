@@ -17,6 +17,12 @@ public sealed class IdmOptions
     /// <summary>单段最大重试次数。</summary>
     public int MaxRetries { get; set; } = 5;
 
+    /// <summary>
+    /// 同时进行的任务数上限。每个任务内部还有 MaxConnections 条连接，
+    /// 两者相乘才是真实并发连接数，别一起调大。
+    /// </summary>
+    public int MaxConcurrentJobs { get; set; } = 3;
+
     /// <summary>指数退避的基准延迟。</summary>
     public TimeSpan RetryBaseDelay { get; set; } = TimeSpan.FromMilliseconds(400);
 
@@ -28,6 +34,12 @@ public sealed class IdmOptions
 
     /// <summary>单次读取缓冲区大小。64KB 是吞吐与内存的平衡点。</summary>
     public int BufferSize { get; set; } = 64 * 1024;
+
+    /// <summary>
+    /// 单次读取停滞超时。HttpClient.Timeout 是无限的（大文件必需），
+    /// 所以必须靠这个兜住「连接建立后服务器不再吐数据」的挂死场景。
+    /// </summary>
+    public TimeSpan ReadStallTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
     public string UserAgent { get; set; } = "IdmSb/0.1 (+https://localhost)";
 
@@ -49,6 +61,21 @@ public sealed class IdmOptions
     /// <summary>进度状态目录（续传元数据）。</summary>
     public string StateDirectory { get; set; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IdmSb", "state");
+
+    /// <summary>启动时是否自动恢复未完成任务（Pending / Running / Paused）。</summary>
+    public bool ResumeOnStartup { get; set; } = true;
+
+    /// <summary>启动后延迟多久开始恢复，给宿主（API/窗口）留出就绪时间。</summary>
+    public TimeSpan RecoveryStartupDelay { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// 启动时是否也重试 Failed 的任务。默认关闭：失败多半是源站 404 / 需要登录，
+    /// 每次开机重试一批只会白耗带宽。
+    /// </summary>
+    public bool RetryFailedOnStartup { get; set; }
+
+    /// <summary>进程退出时等待在途任务落盘并转为 Paused 的宽限期。</summary>
+    public TimeSpan ShutdownGracePeriod { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>默认下载目录。</summary>
     public string DownloadDirectory { get; set; } = Path.Combine(

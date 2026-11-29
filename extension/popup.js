@@ -14,7 +14,8 @@ const STATE_TEXT = {
   Running: '下载中',
   Completed: '已完成',
   Failed: '失败',
-  Canceled: '已取消'
+  Canceled: '已取消',
+  Paused: '已暂停'
 };
 
 const el = (id) => document.getElementById(id);
@@ -281,7 +282,20 @@ function renderJobs(jobs) {
     state.className = 'job-state ' + stateClass(job.status);
     state.textContent = STATE_TEXT[job.status] || job.status || '';
 
-    head.append(name, state);
+    const actions = document.createElement('span');
+    actions.className = 'job-actions';
+
+    if (job.resumable) {
+      const resume = document.createElement('button');
+      resume.className = 'ghost tiny';
+      resume.textContent = '继续';
+      resume.title = '从上次进度接着下';
+      resume.addEventListener('click', () => onResume(job.id, resume));
+      actions.appendChild(resume);
+    }
+
+    actions.appendChild(state);
+    head.append(name, actions);
 
     const track = document.createElement('div');
     track.className = 'track';
@@ -294,6 +308,9 @@ function renderJobs(jobs) {
     const meta = document.createElement('div');
     meta.className = 'job-meta';
     meta.textContent = metaText(job);
+
+    const hashBadge = buildHashBadge(job);
+    if (hashBadge) meta.appendChild(hashBadge);
 
     li.append(head, track, meta);
     list.appendChild(li);
@@ -364,5 +381,41 @@ function formatBytes(bytes) {
 function stateClass(status) {
   if (status === 'Failed') return 'failed';
   if (status === 'Completed') return 'completed';
+  if (status === 'Paused') return 'paused';
   return '';
+}
+
+async function onResume(id, button) {
+  button.disabled = true;
+  try {
+    await fetchJson(`/api/downloads/${encodeURIComponent(id)}/resume`, { method: 'POST' });
+    await refreshJobs();
+  } catch (error) {
+    el('pageHint').textContent = '续传失败：' + String(error?.message || error);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function buildHashBadge(job) {
+  if (job.hashVerified === true) {
+    return makeBadge('ok', `${String(job.expectedHash?.algorithm || 'hash').toUpperCase()} 通过`);
+  }
+
+  if (job.hashVerified === false) {
+    return makeBadge('bad', '校验不通过');
+  }
+
+  if (job.expectedHash) {
+    return makeBadge('pending', '待校验');
+  }
+
+  return null;
+}
+
+function makeBadge(kind, text) {
+  const badge = document.createElement('span');
+  badge.className = 'hash-badge ' + kind;
+  badge.textContent = text;
+  return badge;
 }

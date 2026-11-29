@@ -8,7 +8,13 @@ public enum JobStatus
     Running = 1,
     Completed = 2,
     Failed = 3,
-    Canceled = 4
+    Canceled = 4,
+
+    /// <summary>
+    /// 进程正常退出导致的中断，与用户主动 <see cref="Canceled"/> 区分：暂停的任务下次启动会继续，
+    /// 取消的任务不会。硬杀进程来不及写这个状态，快照里会残留 Running，恢复时同等对待。
+    /// </summary>
+    Paused = 5
 }
 
 /// <summary>

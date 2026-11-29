@@ -100,5 +100,45 @@ public sealed class JsonProgressStore : IProgressStore
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// 扫描状态目录。单个文件损坏只跳过该任务，不影响整体恢复；
+    /// 半成品 <c>.json.tmp</c>（写到一半进程被杀）不匹配 <c>*.json</c>，天然被排除。
+    /// </summary>
+    public async Task<IReadOnlyList<DownloadJob>> LoadAllAsync(CancellationToken ct = default)
+    {
+        if (!Directory.Exists(_directory)) return Array.Empty<DownloadJob>();
+
+        var jobs = new List<DownloadJob>();
+
+        foreach (var path in Directory.EnumerateFiles(_directory, "*.json"))
+        {
+            ct.ThrowIfCancellationRequested();
+
+            try
+            {
+                await using var stream = File.OpenRead(path);
+                var job = await JsonSerializer
+                    .DeserializeAsync<DownloadJob>(stream, JsonOptions, ct)
+                    .ConfigureAwait(false);
+
+                if (job is null || string.IsNullOrEmpty(job.Id) || string.IsNullOrEmpty(job.Url)) continue;
+                if (!string.Equals(Path.GetFileNameWithoutExtension(path), job.Id, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                jobs.Add(job);
+            }
+            catch (JsonException)
+            {
+                // 损坏的快照：跳过，下次提交该 URL 会重新规划和写入。
+            }
+            catch (IOException)
+            {
+                // 文件被占用/正在替换：本轮跳过，不影响其它任务。
+            }
+        }
+
+        return jobs.OrderBy(j => j.CreatedAt).ToList();
+    }
+
     private string PathFor(string id) => Path.Combine(_directory, id + ".json");
 }

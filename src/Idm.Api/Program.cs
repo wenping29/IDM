@@ -17,6 +17,7 @@ builder.Services.AddSingleton(options);
 builder.Services.AddSingleton<IProgressStore>(_ => new JsonProgressStore(options.StateDirectory));
 builder.Services.AddSingleton(sp => new DownloadEngine(options, sp.GetRequiredService<IProgressStore>()));
 builder.Services.AddSingleton<JobRegistry>();
+builder.Services.AddHostedService<JobRecoveryService>();
 
 var app = builder.Build();
 app.UseCors();
@@ -24,9 +25,11 @@ app.UseCors();
 app.MapGet("/", () => Results.Ok(new
 {
     service = "idm-bridge",
-    version = "0.1.0",
+    version = "0.2.0",
     endpoint = "http://127.0.0.1:5279",
-    maxConnections = options.MaxConnections
+    maxConnections = options.MaxConnections,
+    maxConcurrentJobs = options.MaxConcurrentJobs,
+    resumeOnStartup = options.ResumeOnStartup
 }));
 
 app.MapGet("/api/health", () => Results.Ok(new { ok = true }));
@@ -68,6 +71,20 @@ app.MapGet("/api/downloads/{id}", (string id, JobRegistry registry) =>
 app.MapPost("/api/downloads/{id}/cancel", (string id, JobRegistry registry) =>
     registry.Cancel(id) ? Results.Ok(new { canceled = true }) : Results.NotFound());
 
+// 手动续传：给启动时探测失败（源站临时不可达）或用户主动取消的任务一个重来入口。
+app.MapPost("/api/downloads/{id}/resume", async (string id, JobRegistry registry, CancellationToken ct) =>
+{
+    try
+    {
+        var runtime = await registry.ResumeAsync(id, ct);
+        return runtime is null ? Results.NotFound() : Results.Ok(ToDto(runtime));
+    }
+    catch (Exception ex)
+    {
+        return Results.Problem(title: "续传失败", detail: ex.Message, statusCode: 500);
+    }
+});
+
 app.Run();
 
 static object ToDto(JobRuntime runtime) => new
@@ -82,6 +99,10 @@ static object ToDto(JobRuntime runtime) => new
     percent = Math.Round(runtime.Job.Percent, 2),
     speed = Math.Round(runtime.Progress.BytesPerSecond, 0),
     segments = runtime.Job.Segments.Count,
+    running = !runtime.Task.IsCompleted,
+    // 前端据此决定是否显示「继续」按钮：已完成的不给，其余停止态都能重来。
+    resumable = runtime.Task.IsCompleted &&
+                runtime.Job.Status is JobStatus.Pending or JobStatus.Paused or JobStatus.Failed or JobStatus.Canceled,
     expectedHash = runtime.Job.ExpectedHash is null
         ? null
         : new

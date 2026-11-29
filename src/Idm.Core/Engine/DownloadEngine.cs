@@ -118,8 +118,15 @@ public sealed class DownloadEngine : IAsyncDisposable
         {
             job.Segments = saved.Segments;
             job.CreatedAt = saved.CreatedAt;
-            job.Status = saved.Status;
+
+            // 快照里的 Running 是上次进程中断时留下的残影，返回的任务此刻并未运行。
+            // 归一到 Pending，避免宿主（API/UI）在真正开跑前就显示「下载中」。
+            job.Status = saved.Status == JobStatus.Running ? JobStatus.Pending : saved.Status;
+
             job.ExpectedHash ??= saved.ExpectedHash;
+            job.ActualHash = saved.ActualHash;
+            job.HashVerified = saved.HashVerified;
+            job.HashError = saved.HashError;
         }
         else
         {
@@ -168,7 +175,16 @@ public sealed class DownloadEngine : IAsyncDisposable
         bool allowRepair)
     {
         if (job.Status == JobStatus.Completed && TargetLooksComplete(job))
+        {
+            // 文件已完整：只在「有期望值但从未校验过」时补一次，
+            // 已有校验结论就信任记录，避免每次重跑都重算整个大文件。
+            if (_options.VerifyEnabled && job.HashVerified is null && job.ExpectedHash is not null)
+            {
+                await VerifyAsync(job, ct).ConfigureAwait(false);
+            }
+
             return false;
+        }
 
         var handle = File.OpenHandle(job.FilePath, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read);
         try
@@ -422,12 +438,27 @@ public sealed class DownloadEngine : IAsyncDisposable
 
                 await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
                 var buffer = ArrayPool<byte>.Shared.Rent(_options.BufferSize);
+                using var stall = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 try
                 {
                     while (segment.Remaining > 0)
                     {
                         var want = (int)Math.Min(buffer.Length, segment.Remaining);
-                        var read = await stream.ReadAsync(buffer.AsMemory(0, want), ct).ConfigureAwait(false);
+
+                        // 每次读取前重置停滞计时：HttpClient.Timeout 是无限的，
+                        // 没有这个兜底，服务器建立连接后不再吐数据就会永久挂死。
+                        stall.CancelAfter(_options.ReadStallTimeout);
+
+                        int read;
+                        try
+                        {
+                            read = await stream.ReadAsync(buffer.AsMemory(0, want), stall.Token).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                        {
+                            throw new IOException($"读取停滞超过 {_options.ReadStallTimeout.TotalSeconds:F0} 秒，主动中断以触发重试。");
+                        }
+
                         if (read <= 0) break;
 
                         // 定点写入：多 worker 并发写同一文件的各自偏移，不需要任何共享锁。
@@ -542,6 +573,14 @@ public sealed class DownloadEngine : IAsyncDisposable
         // 源文件变了就必须重下，否则拼出来的是两个版本的混合体。
         if (!string.Equals(saved.ETag, current.ETag, StringComparison.Ordinal)) return false;
         if (!string.Equals(saved.LastModified, current.LastModified, StringComparison.Ordinal)) return false;
+
+        // 进度记录还在、但磁盘文件已被删除或长度不符（用户手工删了、上次失败后清理了、
+        // 或被别的程序覆盖），此时复用「已完成」的段会直接产出全零文件。必须重新规划。
+        if (!File.Exists(current.FilePath)) return false;
+        if (current.TotalBytes > 0 && new FileInfo(current.FilePath).Length != current.TotalBytes) return false;
+
+        // 所有段都标记完成、整体却是 Failed，说明上次栽在哈希校验上，这份进度不可信。
+        if (saved.Status == JobStatus.Failed && saved.Segments.All(s => s.Remaining == 0)) return false;
 
         return saved.Segments.All(s => s.Done >= 0);
     }
