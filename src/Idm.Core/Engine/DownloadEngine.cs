@@ -81,11 +81,16 @@ public sealed class DownloadEngine : IAsyncDisposable
     public event Action<string>? StageChanged;
 
     /// <summary>探测远端文件并规划分段，不实际开始传输。</summary>
+    /// <param name="adjustTarget">
+    /// 落盘前调整目标路径的回调，供宿主解决重名（批量入队时多个链接可能同名）。
+    /// 必须在 PrepareAsync 内部生效：路径一旦进了 store，改路径就会留下孤儿记录。
+    /// </param>
     public async Task<DownloadJob> PrepareAsync(
         string url,
         string? filePath = null,
         HashSpec? expectedHash = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Func<string, string>? adjustTarget = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(url);
 
@@ -96,6 +101,8 @@ public sealed class DownloadEngine : IAsyncDisposable
         var target = string.IsNullOrWhiteSpace(filePath)
             ? Path.Combine(_options.DownloadDirectory, probe.FileName ?? "download.bin")
             : filePath;
+
+        if (adjustTarget is not null) target = adjustTarget(target);
 
         target = Path.GetFullPath(target);
         var dir = Path.GetDirectoryName(target);

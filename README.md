@@ -1,6 +1,6 @@
 # IDM · .NET 8 多连接分段下载器
 
-多连接分段下载 + 断点续传 + 哈希校验 + 站点抓取的最小可运行内核，附带本地 HTTP API 桥与 Chrome 扩展。
+多连接分段下载 + 断点续传 + 哈希校验 + 站点抓取的最小可运行内核，带 WPF 桌面窗口、本地 HTTP API 桥与 Chrome 扩展三种入口。
 
 > **命名说明**：项目内部代号 `IdmSb`（见 UserAgent 与状态目录），与本机商业软件 Internet Download Manager 无关联，不是它的复刻或破解，只是借用「多连接分段下载」这一思路做技术实现。
 
@@ -18,8 +18,9 @@
 | 站点抓取 | 按 URL 规则 BFS 抓取，可干跑预览或直接下载 |
 | 状态存储 | SQLite（默认，WAL）或 JSON，首次切库自动迁移 |
 | 浏览器集成 | Chrome MV3 扩展：当前页 / 页面链接 / 站点抓取 |
+| 桌面界面 | WPF 窗口：粘贴或拖入链接、实时进度、取消/继续、打开所在目录 |
 
-没有做的事：不解析 JS 渲染的页面、不读 `robots.txt`、不做 BT/磁力、没有 GUI。
+没有做的事：不解析 JS 渲染的页面、不读 `robots.txt`、不做 BT/磁力。
 
 ---
 
@@ -28,7 +29,7 @@
 ### 环境
 
 - .NET 8 SDK（项目用 `net8.0` + C# 12，`InvariantGlobalization=true`）
-- Windows / Linux / macOS 均可，路径默认值按 Windows 习惯设置
+- 核心、CLI、API 跨平台；WPF 桌面端仅 Windows（`net8.0-windows`）
 
 ### 构建
 
@@ -36,6 +37,16 @@
 git clone <repo> && cd IDM
 dotnet build -c Release
 ```
+
+### 桌面窗口（Windows）
+
+```powershell
+dotnet run --project src/Idm.Desktop -c Release
+```
+
+粘贴或拖入链接 → 选保存目录 → 「开始下载」。列表里可取消、继续，完成后「打开」定位到文件。
+
+连接数与限速在添加任务时读取，只对之后新建的任务生效。关闭窗口会把在途任务转成 `Paused` 并落盘，下次启动自动续传。桌面端与 API 共用同一套 `JobRegistry` 与状态库，但两者各自持有一份内存任务表，不要同时用两个入口管理同一批任务。
 
 ### CLI 下载
 
@@ -69,10 +80,12 @@ flowchart TB
         CLI[Idm.Cli<br/>命令行]
         API[Idm.Api<br/>127.0.0.1:5279]
         EXT[Chrome 扩展<br/>MV3]
+        DESK[Idm.Desktop<br/>WPF 窗口]
     end
 
     EXT -->|fetch JSON| API
     API --> REG[JobRegistry<br/>任务表 + 并发闸门]
+    DESK --> REG
     CLI --> ENG
     REG --> ENG[DownloadEngine]
 
@@ -97,6 +110,7 @@ flowchart TB
 | `src/Idm.Core/Storage/` | `IProgressStore` 及 JSON / SQLite 两个实现、工厂、后端枚举 |
 | `src/Idm.Core/Grab/` | `GrabOptions` `GrabPatterns` `SiteGrabber` |
 | `src/Idm.Cli/` | 命令行入口、`GrabCommand` |
+| `src/Idm.Desktop/` | WPF 界面；`MainViewModel` 直接驱动 `JobRegistry`，定时轮询刷新 |
 | `src/Idm.Api/` | Minimal API、`JobRegistry`、`JobRecoveryService` |
 | `extension/` | Chrome MV3 扩展（`background.js` 为 service worker） |
 

@@ -55,13 +55,17 @@ public sealed class JobRegistry : IAsyncDisposable
         _slots = new SemaphoreSlim(Math.Max(1, options.MaxConcurrentJobs));
     }
 
+    /// <param name="adjustTarget">
+    /// 落盘前调整目标路径的回调，供宿主解决重名（批量入队时多个链接可能同名）。
+    /// </param>
     public async Task<JobRuntime> SubmitAsync(
         string url,
         string? fileName,
         HashSpec? expectedHash,
-        CancellationToken ct)
+        CancellationToken ct,
+        Func<string, string>? adjustTarget = null)
     {
-        var job = await _engine.PrepareAsync(url, fileName, expectedHash, ct).ConfigureAwait(false);
+        var job = await _engine.PrepareAsync(url, fileName, expectedHash, ct, adjustTarget).ConfigureAwait(false);
         return Enqueue(job);
     }
 
