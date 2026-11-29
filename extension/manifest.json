@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "IDM Bridge",
+  "version": "0.1.0",
+  "description": "把页面链接、图片与数据文件交给本地 IDM 服务并行下载",
+  "permissions": [
+    "contextMenus",
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:5279/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "IDM Bridge"
+  },
+  "commands": {
+    "send-current-page": {
+      "suggested_key": {
+        "default": "Alt+Shift+D"
+      },
+      "description": "把当前标签页地址交给 IDM"
+    }
+  }
+}

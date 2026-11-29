@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <RootNamespace>Idm.Api</RootNamespace>
+    <AssemblyName>Idm.Api</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Idm.Core\Idm.Core.csproj" />
+  </ItemGroup>
+
+</Project>

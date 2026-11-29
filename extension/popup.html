@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="popup.css">
+  <title>IDM Bridge</title>
+</head>
+<body>
+  <header>
+    <span class="brand">IDM Bridge</span>
+    <span id="status" class="pill">检测中…</span>
+  </header>
+
+  <section class="card">
+    <div class="row">
+      <input id="urlInput" type="text" spellcheck="false" placeholder="粘贴下载地址">
+      <button id="submitBtn" class="primary">下载</button>
+    </div>
+    <div id="pageHint" class="hint"></div>
+  </section>
+
+  <section class="card">
+    <div class="row between">
+      <button id="scanBtn">扫描本页链接</button>
+      <label class="check"><input id="onlyData" type="checkbox" checked> 只看数据文件</label>
+    </div>
+    <div class="row between sub">
+      <span id="scanSummary">尚未扫描</span>
+      <span class="actions">
+        <button id="selectAll" class="ghost">全选</button>
+        <button id="sendSelected" class="primary">提交选中</button>
+      </span>
+    </div>
+    <ul id="linkList" class="list"></ul>
+  </section>
+
+  <section class="card">
+    <div class="row between sub">
+      <span>任务</span>
+      <button id="refreshBtn" class="ghost">刷新</button>
+    </div>
+    <ul id="jobList" class="list jobs"></ul>
+  </section>
+
+  <script src="popup.js"></script>
+</body>
+</html>

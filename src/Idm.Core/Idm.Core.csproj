@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Idm.Core</RootNamespace>
+    <AssemblyName>Idm.Core</AssemblyName>
+  </PropertyGroup>
+
+</Project>
