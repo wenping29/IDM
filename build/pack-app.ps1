@@ -168,6 +168,10 @@ if (-not $SkipMsi) {
 
         if ($LASTEXITCODE -ne 0) { throw 'MSI 构建失败，看上面的 wix 输出。' }
 
+        # wix 会顺带生成 .wixpdb（调试符号），对分发没用。
+        $wixpdb = [System.IO.Path]::ChangeExtension($msiPath, '.wixpdb')
+        if (Test-Path -LiteralPath $wixpdb) { [System.IO.File]::Delete($wixpdb) }
+
         $msiMb = [math]::Round((Get-Item -LiteralPath $msiPath).Length / 1MB, 1)
         Write-Host (" 完成 {0} MB" -f $msiMb) -ForegroundColor Green
     }
