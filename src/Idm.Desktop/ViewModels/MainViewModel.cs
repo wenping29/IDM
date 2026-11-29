@@ -22,6 +22,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private readonly DownloadEngine _engine;
     private readonly JobRegistry _registry;
     private readonly DispatcherTimer _timer;
+    private readonly DispatcherTimer _netTimer;
+    private readonly NetworkSpeed _networkSpeed = new();
+    private readonly PublicIp _publicIp = new();
     private readonly Dictionary<string, JobItemViewModel> _index = new(StringComparer.Ordinal);
     private readonly string _storeDescription;
 
@@ -48,6 +51,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private long _rateLimitKb;
     private CategoryItem? _selectedCategory;
     private JobItemViewModel? _selectedJob;
+    private string _machineSpeedText = "↓ —   ↑ —";
+    private string _publicIpText = "公网 IP 查询中…";
+    private string _publicIpTip = "正在查询公网出口 IP";
+    private int _activeCount;
+    private bool _publicIpBusy;
+    private DateTime _publicIpNextAt;
     private bool _disposed;
 
     // 输入框每敲一个字符都要算链接数量，粘贴几百条时重复正则会卡，缓存上一次结果。
@@ -86,6 +95,16 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
             Interval = TimeSpan.FromMilliseconds(300)
         };
         _timer.Tick += (_, _) => Refresh();
+
+        // 网速单独用 1 秒节拍：300ms 的刷新间隔做差分会把速率抖成噪声。
+        _netTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromSeconds(1)
+        };
+        _netTimer.Tick += OnNetTick;
+        _netTimer.Start();
+
+        _ = RefreshPublicIpAsync();
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -164,6 +183,38 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         get => _statusLine;
         private set => Set(ref _statusLine, value, nameof(StatusLine));
     }
+
+    /// <summary>本机整机上下行速率，与任务的下载速度不是一回事。</summary>
+    public string MachineSpeedText
+    {
+        get => _machineSpeedText;
+        private set => Set(ref _machineSpeedText, value, nameof(MachineSpeedText));
+    }
+
+    public string PublicIpText
+    {
+        get => _publicIpText;
+        private set => Set(ref _publicIpText, value, nameof(PublicIpText));
+    }
+
+    public string PublicIpTip
+    {
+        get => _publicIpTip;
+        private set => Set(ref _publicIpTip, value, nameof(PublicIpTip));
+    }
+
+    /// <summary>状态为下载中的任务数。</summary>
+    public int ActiveCount
+    {
+        get => _activeCount;
+        private set
+        {
+            if (!Set(ref _activeCount, value, nameof(ActiveCount))) return;
+            OnPropertyChanged(nameof(ActiveCountText));
+        }
+    }
+
+    public string ActiveCountText => $"下载中 {_activeCount}";
 
     /// <summary>输入框旁边那行小字：告诉用户这次会下几个。</summary>
     public string InputHint => InputCount() switch
@@ -461,6 +512,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
             HasJobs = _all.Count > 0;
         }
 
+        // 下载中数量与状态文案无关，先更新：忙碌提示期间状态栏被占，但数字不能停住。
+        var running = runtimes.Count(r => !r.Task.IsCompleted);
+        ActiveCount = running;
+
         // 提交期间状态栏留给进度提示，否则每 300ms 的轮询会把它盖掉。
         if (IsBusy && _busyStatus is not null)
         {
@@ -474,12 +529,57 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
             return;
         }
 
-        var running = runtimes.Count(r => !r.Task.IsCompleted);
         var speed = runtimes.Where(r => !r.Task.IsCompleted).Sum(r => r.Progress.BytesPerSecond);
 
         StatusLine = running > 0
-            ? $"活动 {running} 个   ·   总速度 {Format.Speed(speed)}   ·   共 {_all.Count} 个任务   ·   {_storeDescription}"
+            ? $"活动 {running} 个   ·   任务速度 {Format.Speed(speed)}   ·   共 {_all.Count} 个任务   ·   {_storeDescription}"
             : $"空闲   ·   共 {_all.Count} 个任务   ·   {_storeDescription}";
+    }
+
+    /// <summary>状态栏右侧的整机网速与公网 IP 都用这个 1 秒节拍推进。</summary>
+    private void OnNetTick(object? sender, EventArgs e)
+    {
+        var (down, up) = _networkSpeed.Sample();
+        MachineSpeedText = $"↓ {Format.Speed(down)}   ↑ {Format.Speed(up)}";
+
+        if (!_publicIpBusy && DateTime.UtcNow >= _publicIpNextAt)
+            _ = RefreshPublicIpAsync();
+    }
+
+    /// <summary>查询公网出口 IP。失败不抛，把原因塞进 ToolTip。</summary>
+    public async Task RefreshPublicIpAsync()
+    {
+        if (_publicIpBusy || _disposed) return;
+
+        _publicIpBusy = true;
+        if (PublicIpText.Length == 0) PublicIpText = "公网 IP 查询中…";
+
+        try
+        {
+            var (ip, source, error) = await _publicIp.ResolveAsync();
+            if (ip is not null)
+            {
+                PublicIpText = ip;
+                PublicIpTip = $"来源 {source}，点击重新查询";
+                _publicIpNextAt = DateTime.UtcNow.AddMinutes(10);
+            }
+            else
+            {
+                PublicIpText = "公网 IP 未知";
+                PublicIpTip = $"{error}，点击重试";
+                _publicIpNextAt = DateTime.UtcNow.AddMinutes(2);
+            }
+        }
+        catch (Exception ex)
+        {
+            PublicIpText = "公网 IP 未知";
+            PublicIpTip = $"{ex.Message}，点击重试";
+            _publicIpNextAt = DateTime.UtcNow.AddMinutes(2);
+        }
+        finally
+        {
+            _publicIpBusy = false;
+        }
     }
 
     public async ValueTask DisposeAsync()
@@ -488,6 +588,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         _disposed = true;
 
         _timer.Stop();
+        _netTimer.Stop();
+        _publicIp.Dispose();
 
         // 先让作业表把在途任务转为 Paused 并落盘，再关引擎和库；顺序反了会丢掉最后一段进度。
         Lifecycle.Write("vm: dispose registry");

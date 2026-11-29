@@ -80,6 +80,9 @@ public partial class MainWindow : Window
 
     private void OnRefreshClick(object sender, RoutedEventArgs e) => _vm.Refresh();
 
+    private async void OnRefreshPublicIpClick(object sender, MouseButtonEventArgs e) =>
+        await _vm.RefreshPublicIpAsync();
+
     private void OnToggleToolbarClick(object sender, RoutedEventArgs e) =>
         ToolbarHost.Visibility = MenuShowToolbar.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
 
