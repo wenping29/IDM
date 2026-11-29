@@ -18,14 +18,15 @@
 | 哈希校验 | SHA256 / MD5，来源优先级见下表，不一致可自动重下 |
 | 限速 | 全局令牌桶，所有任务合计共享同一上限；选项页可按「带宽 × 50% / 80%」换算，填 0 解除 |
 | 站点抓取 | 按 URL 规则 BFS 抓取，可干跑预览或直接下载 |
-| 多协议识别 | HTTP / HTTPS / FTP、迅雷链 / 旋风链 / 快车链 / 磁力链 / eD2k；专用链解出真实地址后可直接下载，其余按「待接入」明确提示，不静默丢弃 |
+| 多协议识别 | HTTP / HTTPS / FTP、迅雷链 / 旋风链 / 快车链 / 磁力链 / `.torrent` / eD2k；专用链解出真实地址后可直接下载，FTP 与 eD2k 按「待接入」明确提示，不静默丢弃 |
+| BitTorrent | magnet / `.torrent` / HTTP 上的 `.torrent`，DHT + PEX + 本地节点发现，piece 位图进度、fastresume 续传；MC: MonoTorrent 2.0.7 |
 | 状态存储 | SQLite（默认，WAL）或 JSON，首次切库自动迁移 |
 | 浏览器集成 | Chrome MV3 扩展：当前页 / 页面链接 / 站点抓取 |
 | 桌面界面 | WPF 窗口：菜单 + 工具栏 + 分类栏 + 详细列表，批量下载、实时进度、续传/停止、深色模式 |
 | 剪贴板提示 | 复制到剪贴板的文件链接会弹框确认，网页地址不打扰 |
 | 状态栏 | 本机实时上下行速率、公网出口 IP（可点击重查）、下载中任务数 |
 
-没有做的事：不解析 JS 渲染的页面、不读 `robots.txt`、不做 BT/磁力。
+没有做的事：不解析 JS 渲染的页面、不读 `robots.txt`、不做 FTP 与 eD2k、下载完成后不做种。
 
 ---
 
@@ -110,7 +111,9 @@ flowchart TB
     API --> REG[JobRegistry<br/>任务表 + 并发闸门]
     DESK --> REG
     CLI --> ENG
-    REG --> ENG[DownloadEngine]
+    REG --> ENG[TransferEngine<br/>按来源路由]
+    ENG --> HTTP[DownloadEngine<br/>Range 分段]
+    ENG --> BT[TorrentEngine<br/>MonoTorrent]
 
     ENG --> PROBE[RemoteFileProbe<br/>HEAD + Range 探测]
     ENG --> SCHED[SegmentScheduler<br/>工作窃取]
@@ -121,15 +124,17 @@ flowchart TB
     SCHED --> W2[worker N]
     W1 --> FILE[File.OpenHandle<br/>RandomAccess.WriteAsync]
     W2 --> FILE
+    BT --> PIECE[piece 位图<br/>+ fastresume]
 ```
 
 ### 目录结构
 
 | 路径 | 职责 |
 |---|---|
-| `src/Fidm.Core/Models/` | `DownloadJob` `Segment` `DownloadProgress` `HashSpec` |
+| `src/Fidm.Core/Models/` | `DownloadJob` `JobKind` `Segment` `DownloadProgress` `HashSpec` |
 | `src/Fidm.Core/Http/` | `RemoteFileProbe`：探测长度、`Accept-Ranges`、ETag |
-| `src/Fidm.Core/Engine/` | `DownloadEngine` 主循环、`SegmentScheduler` 调度、`RateLimiter` 限速、`FileHash`、`HashDiscovery` |
+| `src/Fidm.Core/Engine/` | `TransferEngine` 门面（按来源路由）、`DownloadEngine` 主循环、`SegmentScheduler` 调度、`RateLimiter` 限速、`FileHash`、`HashDiscovery` |
+| `src/Fidm.Core/BitTorrent/` | `TorrentEngine`（MonoTorrent 封装）、`TorrentSources` 来源识别、`PieceBitmap` 位图编解 |
 | `src/Fidm.Core/Storage/` | `IProgressStore` 及 JSON / SQLite 两个实现、工厂、后端枚举 |
 | `src/Fidm.Core/Grab/` | `GrabOptions` `GrabPatterns` `SiteGrabber` |
 | `src/Fidm.Core/Jobs/` | `JobRegistry`：任务表、并发闸门、重启恢复，桌面与 API 共用 |
@@ -144,9 +149,9 @@ flowchart TB
 ## CLI
 
 ```
-idm <url> [选项]
-idm --grab <url> --pattern "*.tif" [选项]
-idm --recover | --list | --prune [天数]
+fidm <url|magnet|.torrent> [选项]
+fidm --grab <url> --pattern "*.tif" [选项]
+fidm --recover | --list | --prune [天数]
 ```
 
 | 参数 | 说明 | 默认 |
@@ -163,6 +168,10 @@ idm --recover | --list | --prune [天数]
 | `--repair` | 哈希不一致时清空重下一次 | 关闭 |
 | `--trust-etag` | 把 32 位 hex 的 ETag 当 MD5 | 关闭 |
 | `--no-sidecar` | 不尝试 `{url}.sha256/.md5` | 尝试 |
+| `--bt-port <n>` | BT 监听端口，0 为系统分配 | 6881 |
+| `--no-dht` | 关闭 DHT（magnet 没有 tracker 时基本下不动） | 开启 |
+| `--bt-metadata-timeout <秒>` | magnet 等元数据上限，0 为无限 | 120 |
+| `--bt-upload <KB/s>` | BT 上传限速，0 不限 | 32 |
 
 ### 哈希来源优先级
 
@@ -207,6 +216,44 @@ idm --grab https://example.com/dem/ -p ".tif" -x "*_preview*" --download -o F:\g
 
 ---
 
+## BitTorrent
+
+BT 走独立的 `TorrentEngine`（封装 MonoTorrent），与 HTTP 引擎共用一个 `TransferEngine` 门面与同一套任务表 / 状态库：
+
+```
+来源 (magnet / .torrent / http .torrent)
+        │  TorrentSources.Detect
+        ▼
+   TransferEngine ──► TorrentEngine  (piece 校验、DHT/PEX、fastresume)
+                 └─► DownloadEngine (Range 分段)
+```
+
+```bash
+# 磁力链
+fidm "magnet:?xt=urn:btih:0123…&dn=ubuntu.iso" -o D://bt
+
+# 本地种子
+fidm D://torrents//ubuntu.torrent -o D://bt
+
+# HTTP 上的种子（先取种子再下内容）
+fidm https://example.com/ubuntu.torrent -o D://bt
+
+# 桌面端：新建任务 → 选择 .torrent…（可与磁力/普通链接混在一批提交）
+```
+
+| 项 | 行为 |
+|---|---|
+| 任务身份 | `Id = sha256("bt://" + infohash + 保存目录)`，同一资源从 magnet 还是 `.torrent` 进都是同一条记录 |
+| 进度 | `PiecesDone` / `PieceCount` + base64 位图；界面显示的是引擎的字节级进度（含片内部分） |
+| 续传 | MonoTorrent fastresume（`{state}/bt/fastresume`），重启跳过整盘重校验。位图随进度快照每 2 秒落盘一次，并原子替换 fastresume —— MonoTorrent 只在正常停止时自己写，强杀/断电后留下的会是「0 块」的旧版本，照它走等于重下一遍；比状态库还旧的那份会在装载前被删掉，让引擎改走磁盘校验 |
+| 元数据 | magnet 靠 BEP 9 向节点要，超时默认 2 分钟；拿到的种子副本缓存在 `{state}/bt`，二次添加秒开 |
+| 落盘 | `{保存目录}/{种子名}`，多文件种子就是同名目录（与主流客户端一致） |
+| 完成 | 停止任务并从引擎摘除（释放文件句柄），默认不做种 |
+| 端口 | 默认监听 6881，被占用自动退回系统分配；入站端口固定只影响连通率 |
+| 参数 | `--bt-port` / `--no-dht` / `--bt-metadata-timeout` / `--bt-upload`；API 侧见 `POST /api/downloads` 的 `directory` 字段 |
+
+---
+
 ## HTTP API
 
 基址 `http://127.0.0.1:5279`。
@@ -215,7 +262,7 @@ idm --grab https://example.com/dem/ -p ".tif" -x "*_preview*" --download -o F:\g
 |---|---|---|
 | GET | `/` | 服务信息、并发配置、存储后端描述 |
 | GET | `/api/health` | 存活探针 |
-| POST | `/api/downloads` | 提交单个任务 `{ url, fileName?, expectedHash? }` |
+| POST | `/api/downloads` | 提交单个任务 `{ url, fileName?, expectedHash?, directory? }`；url 可为 http / ftp / magnet / `.torrent` 路径，BT 用 `directory` 指定保存根目录 |
 | GET | `/api/downloads` | 任务列表（含进度、速率、哈希状态） |
 | GET | `/api/downloads/{id}` | 单任务 |
 | POST | `/api/downloads/{id}/cancel` | 取消 |
@@ -229,7 +276,7 @@ curl -X POST http://127.0.0.1:5279/api/downloads \
   -d '{"url":"https://example.com/data.zip","expectedHash":"sha256:9f86d0..."}'
 ```
 
-任务 DTO 里 `running` 按真实 `JobStatus` 判定，排队等并发槽的任务状态仍是 `Pending`，不会谎报在跑。
+任务 DTO 里 `running` 按真实 `JobStatus` 判定，排队等并发槽的任务状态仍是 `Pending`，不会谎报在跑。BT 任务额外带 `kind`（`BT`）、`infoHash`、`pieces` / `piecesDone`、`peers`。
 
 ### 环境变量
 
@@ -241,6 +288,9 @@ curl -X POST http://127.0.0.1:5279/api/downloads \
 | `FIDM_DB` | 覆盖库文件路径 | `<状态目录>/state.db` |
 | `FIDM_STORE` | `sqlite` / `json` | `sqlite` |
 | `FIDM_MAX_CONNECTIONS` | 每任务连接数，1–32 | `8` |
+| `FIDM_MAX_BPS` | 服务端限速（字节/秒），0 不限 | `0` |
+| `FIDM_BT_PORT` | BT 监听端口，0 为系统分配 | `6881` |
+| `FIDM_BT_DHT` | 是否启用 DHT（`true`/`false`） | `true` |
 
 同一台机器跑多实例时用它隔离各自的库与下载目录。服务器部署只认这几个变量，不需要改配置文件。
 
@@ -335,7 +385,9 @@ API **没有内置鉴权**，任何能连到端口的人都能提交任务、往
 ```sql
 jobs(Id PK, Url, FilePath, TotalBytes, SupportsRange, ETag, LastModified,
      Status, HashAlgorithm/Hex/Source, ActualHash, HashVerified, HashError,
-     CreatedAt, UpdatedAt, Error)
+     CreatedAt, UpdatedAt, Error,
+     Kind, InfoHash, TorrentName, SaveDirectory, PieceLength, PieceCount,
+     PiecesDone, PieceBitmap)          -- Kind/InfoHash/Piece* 为 SchemaVersion 2 新增
 segments(JobId, Seq, Start, End, Done, State, PK(JobId, Seq)) WITHOUT ROWID
 ```
 
@@ -350,6 +402,8 @@ segments(JobId, Seq, Start, End, Done, State, PK(JobId, Seq)) WITHOUT ROWID
 | 库体积 | 4743 KB | 2100 KB | 2.3× 更小 |
 
 **迁移**：首次启动发现库为空且状态目录有 `*.json` 快照，自动导入后把原文件移到 `legacy-json/`。验证过迁移后的未完成任务能接着续传（42.6% → 100%，末尾哈希一致）。
+
+**v1 → v2**（加入 BT）：`PRAGMA user_version` 判版本，逐列 `ALTER TABLE ADD COLUMN` 补齐 BT 字段，老任务的 `Kind` 默认 0（HTTP），不重建表、不动已有断点。BT 的进度不是 `segments` 行，而是 `PiecesDone` + `PieceBitmap`（base64 位图，与 BitTorrent 的位序一致）。
 
 **回收**：库只增不减，用 `--prune 30` 清掉 30 天前已结束的任务。
 
@@ -377,13 +431,17 @@ segments(JobId, Seq, Start, End, Done, State, PK(JobId, Seq)) WITHOUT ROWID
 - **纯断电可能丢最后几秒进度**：靠快照间隔（2s）与末尾哈希兜底，不保证精确到最后一段。
 - **不执行 JS、不读 robots.txt**：只解析 HTML 里的 `href`/`src`。
 - **API 批量下载平铺**：不保留站点目录结构（CLI 抓取会保留）。
+- **BT 不做种**：下完即停止并释放文件句柄（否则刚下完的视频被占用打不开）。要长期做种得另开客户端。
+- **BT 限速是按任务算的**：MonoTorrent 的限速器挂在 `TorrentManager` 上，不是全局桶。HTTP 与 BT 同时跑时，两者的上限互不共享（HTTP 侧仍是全局共享桶）。
+- **`.torrent` 靠后缀识别**：`/download.php?id=123` 这类不带后缀的种子地址会被当成普通文件下载，需要先存成本地 `.torrent` 再添加。
 
 ---
 
 ## 路线图
 
 - [ ] API 鉴权（token 文件 + Origin / `Sec-Fetch-Site` 校验）
-- [ ] BT 引擎（MonoTorrent，MIT）：magnet / `.torrent` / DHT / PEX，需要给 `DownloadJob` 加 `Kind`、进度从「段偏移」改成「piece 位图」，状态库加列迁移
+- [x] BT 引擎（MonoTorrent 2.0.7）：magnet / `.torrent` / DHT / PEX / fastresume，`DownloadJob.Kind` + piece 位图进度，状态库 v1→v2 加列迁移
+- [ ] BT 选择性下载（只下种子里的部分文件）与完成后做种
 - [ ] FTP 下载引擎（FluentFTP）：FTP 无 Range，只能单连接 + `REST` 续传
 - [ ] 抓取结果按文件大小、深度排序，支持选择性下载
 - [ ] 单写者进程或本地消息通道，解决跨进程内存表不一致
