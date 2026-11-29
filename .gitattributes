@@ -1,0 +1,10 @@
+# 默认交给 Git 判断，只固定那些「换行错了就会坏」的文件类型。
+
+* text=auto
+
+# shell 脚本必须是 LF：Windows 上 checkout 成 CRLF 后，
+# 传到 Linux 执行会报 "\r: command not found"。
+*.sh    text eol=lf
+
+# PowerShell 在 Windows 上用 CRLF 更符合习惯（PS 5.1 两种都能跑，这里只是保持一致）。
+*.ps1   text eol=crlf

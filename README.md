@@ -233,13 +233,16 @@ curl -X POST http://127.0.0.1:5279/api/downloads \
 
 ### 环境变量
 
-| 变量 | 作用 |
-|---|---|
-| `FIDM_STATE_DIR` | 覆盖状态目录 |
-| `FIDM_DB` | 覆盖库文件路径 |
-| `FIDM_STORE` | `sqlite` / `json` |
+| 变量 | 作用 | 默认 |
+|---|---|---|
+| `FIDM_LISTEN` | 监听地址，Kestrel 的 `UseUrls` 入参 | `http://127.0.0.1:5279` |
+| `FIDM_STATE_DIR` | 覆盖状态目录 | `%LOCALAPPDATA%\FidmSb\state` |
+| `FIDM_DOWNLOAD_DIR` | 覆盖下载目录 | 非系统盘最后一块盘的 `FIDM Downloads` |
+| `FIDM_DB` | 覆盖库文件路径 | `<状态目录>/state.db` |
+| `FIDM_STORE` | `sqlite` / `json` | `sqlite` |
+| `FIDM_MAX_CONNECTIONS` | 每任务连接数，1–32 | `8` |
 
-同一台机器跑多实例时用它隔离各自的库与下载目录。
+同一台机器跑多实例时用它隔离各自的库与下载目录。服务器部署只认这几个变量，不需要改配置文件。
 
 ---
 
@@ -253,6 +256,75 @@ curl -X POST http://127.0.0.1:5279/api/downloads \
 - **任务**：轮询任务列表，停止态可点「继续」
 
 MV3 的 service worker 会休眠，所以状态全靠轮询而非长连接；`activeTab` 按需授权，避开通配所有站点。
+
+---
+
+## 打包与部署
+
+三个脚本，都在仓库根执行。
+
+### 桌面安装包
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build\pack-app.ps1
+```
+
+产物落在 `dist/`：
+
+| 文件 | 说明 | 实测体积 |
+|---|---|---|
+| `FIDM-1.0.0-win-x64/` | 目录形态，拷走就能跑 | 164 MB |
+| `FIDM-1.0.0-win-x64.zip` | 便携版 | 68 MB |
+| `FIDM-1.0.0-win-x64.msi` | 安装包，装到 `Program Files\FIDM`，带开始菜单与桌面快捷方式 | 54 MB |
+
+默认自包含发布，目标机不需要装 .NET；加 `-FrameworkDependent` 换成框架依赖（约 15 MB，需 .NET 8 Desktop Runtime）。
+
+MSI 由 WiX 5 生成，首次使用先装工具：
+
+```powershell
+dotnet tool install --global wix --version 5.0.2
+```
+
+没装 wix 时脚本只出 zip 并打印提示，不会中断。版本号取自 `Directory.Build.props` 的 `<Version>`，也可用 `-Version 1.0.1` 覆盖。
+
+### 后端部署到 Linux 服务器
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\deploy-api.ps1 -Server root@1.2.3.4
+```
+
+做四件事：发布 `linux-x64` 自包含包 → scp 上传 → 远程执行 `install-api.sh` → 健康检查。
+
+服务器端会建 `fidm` 系统用户、解压到 `/opt/fidm`、写 `/etc/fidm/fidm.env`、装 systemd 服务（`ProtectSystem=strict`，只能写 `/var/lib/fidm`）、启动并验证 `/api/health`。
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `-Listen` | `http://127.0.0.1:5279` | 只绑回环，对外走 Nginx |
+| `-DownloadDir` | `/var/lib/fidm/downloads` | 服务器上的保存目录 |
+| `-KeyFile` | 走 ssh 默认密钥 | 私钥路径 |
+| `-Port` | `22` | SSH 端口 |
+
+手动部署：
+
+```bash
+powershell -ExecutionPolicy Bypass -File build\pack-api.ps1
+scp -P 22 dist/fidm-api-1.0.0-linux-x64.tar.gz root@host:/tmp/
+scp -P 22 deploy/install-api.sh root@host:/tmp/
+ssh root@host "FIDM_LISTEN=http://127.0.0.1:5279 bash /tmp/install-api.sh /tmp/fidm-api-1.0.0-linux-x64.tar.gz"
+```
+
+用 Docker 则参考 `deploy/Dockerfile`（头部有 build / run 命令）。
+
+### 对外暴露前必须做的事
+
+API **没有内置鉴权**，任何能连到端口的人都能提交任务、往服务器磁盘写文件、跑满带宽。因此：
+
+1. 保持 `FIDM_LISTEN=127.0.0.1`，由 Nginx 反代 —— 配置见 `deploy/nginx-fidm.conf`（含 Basic Auth，并对 CORS 预检放行）
+2. 云服务器安全组只放 443，**不要放行 5279**
+3. 把 `extension/manifest.json` 的 `host_permissions` 改成你的域名
+4. 磁盘配额与清理策略要自己加，否则服务器会被下满
+
+> 流量：文件只下到服务器不回传，花的是入方向流量（通常不计费）；要让文件回到本机，按文件大小计出方向流量。
 
 ---
 

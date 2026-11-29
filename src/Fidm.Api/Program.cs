@@ -8,22 +8,34 @@ using Fidm.Core.Storage;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// 固定回环端口：扩展的 host_permissions 必须与之一致。
-builder.WebHost.UseUrls("http://127.0.0.1:5279");
+// 监听地址：默认只绑回环，扩展的 host_permissions 与之一致。
+// 部署到服务器时必须用 FIDM_LISTEN 覆盖（例：http://0.0.0.0:5279），
+// 否则 Kestrel 只监听 127.0.0.1，外网与容器内的反向代理都连不上。
+var listen = Environment.GetEnvironmentVariable("FIDM_LISTEN");
+if (string.IsNullOrWhiteSpace(listen)) listen = "http://127.0.0.1:5279";
+builder.WebHost.UseUrls(listen);
 
 builder.Services.AddCors(o => o.AddDefaultPolicy(policy =>
     policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod()));
 
 var options = new FidmOptions();
 
-// 环境变量覆盖，方便同一台机器跑多个实例（各自的库/下载目录）。
+// 环境变量覆盖，方便同一台机器跑多个实例（各自的库/下载目录），
+// 也是服务器部署的唯一配置入口——容器的环境变量比命令行参数更好管。
 if (Environment.GetEnvironmentVariable("FIDM_STATE_DIR") is { Length: > 0 } stateDir)
     options.StateDirectory = stateDir;
 if (Environment.GetEnvironmentVariable("FIDM_DB") is { Length: > 0 } dbPath)
     options.DatabasePath = dbPath;
+if (Environment.GetEnvironmentVariable("FIDM_DOWNLOAD_DIR") is { Length: > 0 } downloadDir)
+    options.DownloadDirectory = downloadDir;
+if (int.TryParse(Environment.GetEnvironmentVariable("FIDM_MAX_CONNECTIONS"), out var maxConn) && maxConn > 0)
+    options.MaxConnections = Math.Clamp(maxConn, 1, 32);
 if (Environment.GetEnvironmentVariable("FIDM_STORE") is { Length: > 0 } storeKind
     && Enum.TryParse<ProgressStoreBackend>(storeKind, ignoreCase: true, out var parsedStore))
     options.StorageBackend = parsedStore;
+
+// 目录必须在首次写入前建好：容器里不预先创建会直接抛 DirectoryNotFound。
+Directory.CreateDirectory(options.DownloadDirectory);
 
 builder.Services.AddSingleton(options);
 builder.Services.AddSingleton<IProgressStore>(_ => ProgressStoreFactory.Create(options));
@@ -36,9 +48,10 @@ app.UseCors();
 
 app.MapGet("/", (IProgressStore store) => Results.Ok(new
 {
-    service = "idm-bridge",
-    version = "0.2.0",
-    endpoint = "http://127.0.0.1:5279",
+    service = "fidm",
+    version = (System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version ?? new Version(1, 0, 0))
+        .ToString(3),
+    endpoint = listen,
     maxConnections = options.MaxConnections,
     maxConcurrentJobs = options.MaxConcurrentJobs,
     resumeOnStartup = options.ResumeOnStartup,

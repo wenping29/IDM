@@ -5,7 +5,10 @@ obj/
 *.suo
 *.cache
 publish/
+# 打包产物：单次构建 160MB 以上，绝不能进仓库。
+dist/
 downloads/
 .fidmstate/
 .idmstate/
 node_modules/
+dist/

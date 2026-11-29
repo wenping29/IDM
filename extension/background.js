@@ -3,17 +3,17 @@ const API = 'http://127.0.0.1:5279';
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
-      id: 'idm-link',
+      id: 'fidm-link',
       title: '用 FIDM 下载此链接',
       contexts: ['link']
     });
     chrome.contextMenus.create({
-      id: 'idm-media',
+      id: 'fidm-media',
       title: '用 FIDM 下载此媒体',
       contexts: ['image', 'video', 'audio']
     });
     chrome.contextMenus.create({
-      id: 'idm-page',
+      id: 'fidm-page',
       title: '用 FIDM 下载本页地址',
       contexts: ['page']
     });
@@ -21,9 +21,9 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  const url = info.menuItemId === 'idm-link'
+  const url = info.menuItemId === 'fidm-link'
     ? info.linkUrl
-    : info.menuItemId === 'idm-media'
+    : info.menuItemId === 'fidm-media'
       ? info.srcUrl
       : tab?.url;
 

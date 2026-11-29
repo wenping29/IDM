@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <!-- 由 build/pack-app.ps1 调用：
+         wix build installer/Fidm.wxs -arch x64 -ext WixToolset.UI.wixext
+                   -d SourceDir=<发布目录> -d ProductVersion=1.0.0 -o dist/FIDM-x64.msi
+
+       UpgradeCode 一旦发布就不能改，否则新版本会被当成另一个产品并存安装。
+       它只标识「这一族产品」，与版本号无关。 -->
+
+  <Package Name="FIDM (Free IDM)"
+           Manufacturer="FIDM"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="D59B4B1A-9203-4613-8091-FA27DC760F02"
+           Scope="perMachine"
+           Compressed="yes">
+
+    <MajorUpgrade DowngradeErrorMessage="已安装更新版本的 FIDM，请先在「应用和功能」里卸载后再装。" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- 不引用 WixUI 对话框集：UI 扩展 5.0.2 的 wixlib 在 -arch x64 下解析不到
+         （报 WIX0094 找不到 WixUI_* 定义）。没有 UISequence 时，双击 MSI 会走
+         Windows Installer 内置的进度界面，装完一样有开始菜单与桌面快捷方式。 -->
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="FIDM" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppMenuFolder" Name="FIDM">
+        <Component Id="StartMenuShortcut" Guid="957C403F-DF0A-49BB-AC2A-4C65CABAC2AA">
+          <Shortcut Id="MenuShortcut"
+                    Name="FIDM"
+                    Description="Free IDM 下载器"
+                    Target="[INSTALLFOLDER]Fidm.Desktop.exe"
+                    WorkingDirectory="INSTALLFOLDER" />
+          <RemoveFolder Id="RemoveAppMenuFolder" On="uninstall" />
+          <!-- 快捷方式落在用户配置目录，属于 per-user 数据，KeyPath 必须也放 HKCU。
+               放 HKLM 会触发 ICE38/ICE57：卸载时 MSI 认为该组件仍被引用，快捷方式残留。 -->
+          <RegistryValue Root="HKCU" Key="Software\FIDM" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder">
+      <Component Id="DesktopShortcut" Guid="B442DDC3-76E2-46CC-8257-991B321CA3D9">
+        <Shortcut Id="DesktopLink"
+                  Name="FIDM"
+                  Description="Free IDM 下载器"
+                  Target="[INSTALLFOLDER]Fidm.Desktop.exe"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\FIDM" Name="DesktopIcon" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="FIDM" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="DesktopShortcut" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <!-- 递归收集发布目录：自包含发布有几百个 runtime 文件，逐个写组件不现实。
+         子目录（extension/）会按相对路径保留。 -->
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(var.SourceDir)\**" />
+    </ComponentGroup>
+  </Fragment>
+</Wix>

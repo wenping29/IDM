@@ -8,6 +8,12 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
     <SuppressNETCoreSdkPreviewMessage>true</SuppressNETCoreSdkPreviewMessage>
+
+    <!-- 打包脚本从这里读版本号，四个项目共用一个，避免装出来的 exe 版本各不相同。 -->
+    <Version>1.0.0</Version>
+    <Product>FIDM</Product>
+    <Company>FIDM</Company>
+    <Copyright>Free IDM</Copyright>
   </PropertyGroup>
 
 </Project>
