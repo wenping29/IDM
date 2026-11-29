@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Fidm.Cli</RootNamespace>
+    <AssemblyName>fidm</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Fidm.Core\Fidm.Core.csproj" />
+  </ItemGroup>
+
+</Project>

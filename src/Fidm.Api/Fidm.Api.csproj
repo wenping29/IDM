@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <RootNamespace>Fidm.Api</RootNamespace>
+    <AssemblyName>Fidm.Api</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Fidm.Core\Fidm.Core.csproj" />
+  </ItemGroup>
+
+</Project>

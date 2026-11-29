@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 348 128" width="348" height="128" role="img">
-  <title>IDM · 多连接分段下载器</title>
-  <desc>蓝色应用图标与 IDM 字标组合</desc>
+  <title>FIDM · Free IDM</title>
+  <desc>蓝色应用图标与 FIDM 字标组合</desc>
   <style>
     .word { fill: #0F172A; }
     .sub { fill: #64748B; }
@@ -14,6 +14,6 @@
   <path d="M64 22A42 42 0 1 1 22 64" fill="none" stroke="#FFFFFF" stroke-width="11" stroke-linecap="round"/>
   <path d="M64 44V68" fill="none" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round"/>
   <path d="M52 58L64 71L76 58" fill="none" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
-  <text class="word" x="154" y="74" font-family="Segoe UI, Inter, Helvetica Neue, Arial, sans-serif" font-size="60" font-weight="700" letter-spacing="1">IDM</text>
+  <text class="word" x="154" y="74" font-family="Segoe UI, Inter, Helvetica Neue, Arial, sans-serif" font-size="60" font-weight="700" letter-spacing="1">FIDM</text>
   <text class="sub" x="156" y="104" font-family="Segoe UI, PingFang SC, Microsoft YaHei, sans-serif" font-size="16">多连接分段下载器</text>
 </svg>

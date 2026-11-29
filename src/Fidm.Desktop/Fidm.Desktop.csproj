@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>Fidm.Desktop</RootNamespace>
+    <AssemblyName>Fidm.Desktop</AssemblyName>
+    <!-- WPF 依赖 CultureInfo 做度量和格式化，全局 Invariant 会让界面文字与尺寸计算异常。 -->
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <!-- 图标唯一来源是仓库根的 assets/app.ico，exe 图标与窗口图标共用。 -->
+    <ApplicationIcon>..\..\assets\app.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="..\..\assets\app.ico" Link="Assets\app.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Fidm.Core\Fidm.Core.csproj" />
+  </ItemGroup>
+
+</Project>

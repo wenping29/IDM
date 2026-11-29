@@ -4,17 +4,17 @@ chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
       id: 'idm-link',
-      title: '用 IDM 下载此链接',
+      title: '用 FIDM 下载此链接',
       contexts: ['link']
     });
     chrome.contextMenus.create({
       id: 'idm-media',
-      title: '用 IDM 下载此媒体',
+      title: '用 FIDM 下载此媒体',
       contexts: ['image', 'video', 'audio']
     });
     chrome.contextMenus.create({
       id: 'idm-page',
-      title: '用 IDM 下载本页地址',
+      title: '用 FIDM 下载本页地址',
       contexts: ['page']
     });
   });
@@ -84,7 +84,7 @@ async function safeSubmit(url) {
   } catch (err) {
     await flashBadge('!', '#dc2626');
     chrome.action.setTitle({
-      title: `IDM Bridge 提交失败：${err.message}\n请确认本地服务已启动（dotnet run --project src/Idm.Api）`
+      title: `FIDM Bridge 提交失败：${err.message}\n请确认本地服务已启动（dotnet run --project src/Fidm.Api）`
     });
     return null;
   }

@@ -1,10 +1,10 @@
-<p align="center"><img src="assets/logo.svg" alt="IDM" width="348"></p>
+<p align="center"><img src="assets/logo.svg" alt="FIDM" width="348"></p>
 
-# IDM · .NET 8 多连接分段下载器
+# FIDM · Free IDM
 
-多连接分段下载 + 断点续传 + 哈希校验 + 站点抓取的最小可运行内核，带 WPF 桌面窗口、本地 HTTP API 桥与 Chrome 扩展三种入口。
+**FIDM = Free IDM**，一个 .NET 8 写的多连接分段下载器：多连接分段 + 断点续传 + 哈希校验 + 站点抓取，带 WPF 桌面窗口、本地 HTTP API 桥与 Chrome 扩展三种入口。
 
-> **命名说明**：项目内部代号 `IdmSb`（见 UserAgent 与状态目录），与本机商业软件 Internet Download Manager 无关联，不是它的复刻或破解，只是借用「多连接分段下载」这一思路做技术实现。
+> **命名说明**：FIDM 取「Free IDM」之意，与本机商业软件 Internet Download Manager 无关联，不是它的复刻或破解，只是借用「多连接分段下载」这一思路做的开源实现。内部代号 `FidmSb`（见 UserAgent 与状态目录）。
 
 ---
 
@@ -39,17 +39,17 @@
 ### 构建
 
 ```bash
-git clone <repo> && cd IDM
+git clone <repo> && cd <repo目录>
 dotnet build -c Release
 ```
 
 ### 桌面窗口（Windows）
 
 ```powershell
-dotnet run --project src/Idm.Desktop -c Release
+dotnet run --project src/Fidm.Desktop -c Release
 ```
 
-界面按 IDM 的布局组织：菜单栏 + 图标工具栏 + 左侧分类栏 + 右侧详细列表 + 底部状态栏。
+界面参照 Internet Download Manager 的布局组织：菜单栏 + 图标工具栏 + 左侧分类栏 + 右侧详细列表 + 底部状态栏。
 
 | 区域 | 内容 |
 |---|---|
@@ -74,13 +74,13 @@ dotnet run --project src/Idm.Desktop -c Release
 ### CLI 下载
 
 ```bash
-dotnet run --project src/Idm.Cli -c Release -- https://example.com/big.iso -o D:\iso\big.iso -c 16
+dotnet run --project src/Fidm.Cli -c Release -- https://example.com/big.iso -o D:\iso\big.iso -c 16
 ```
 
 ### 启动本地服务
 
 ```bash
-dotnet run --project src/Idm.Api -c Release
+dotnet run --project src/Fidm.Api -c Release
 # 监听 http://127.0.0.1:5279
 curl http://127.0.0.1:5279/api/health
 ```
@@ -100,10 +100,10 @@ curl http://127.0.0.1:5279/api/health
 ```mermaid
 flowchart TB
     subgraph 入口
-        CLI[Idm.Cli<br/>命令行]
-        API[Idm.Api<br/>127.0.0.1:5279]
+        CLI[Fidm.Cli<br/>命令行]
+        API[Fidm.Api<br/>127.0.0.1:5279]
         EXT[Chrome 扩展<br/>MV3]
-        DESK[Idm.Desktop<br/>WPF 窗口]
+        DESK[Fidm.Desktop<br/>WPF 窗口]
     end
 
     EXT -->|fetch JSON| API
@@ -127,15 +127,15 @@ flowchart TB
 
 | 路径 | 职责 |
 |---|---|
-| `src/Idm.Core/Models/` | `DownloadJob` `Segment` `DownloadProgress` `HashSpec` |
-| `src/Idm.Core/Http/` | `RemoteFileProbe`：探测长度、`Accept-Ranges`、ETag |
-| `src/Idm.Core/Engine/` | `DownloadEngine` 主循环、`SegmentScheduler` 调度、`RateLimiter` 限速、`FileHash`、`HashDiscovery` |
-| `src/Idm.Core/Storage/` | `IProgressStore` 及 JSON / SQLite 两个实现、工厂、后端枚举 |
-| `src/Idm.Core/Grab/` | `GrabOptions` `GrabPatterns` `SiteGrabber` |
-| `src/Idm.Core/Jobs/` | `JobRegistry`：任务表、并发闸门、重启恢复，桌面与 API 共用 |
-| `src/Idm.Cli/` | 命令行入口、`GrabCommand` |
-| `src/Idm.Desktop/` | WPF 界面；`MainViewModel` 直接驱动 `JobRegistry`，定时轮询刷新 |
-| `src/Idm.Api/` | Minimal API、`JobRecoveryService` |
+| `src/Fidm.Core/Models/` | `DownloadJob` `Segment` `DownloadProgress` `HashSpec` |
+| `src/Fidm.Core/Http/` | `RemoteFileProbe`：探测长度、`Accept-Ranges`、ETag |
+| `src/Fidm.Core/Engine/` | `DownloadEngine` 主循环、`SegmentScheduler` 调度、`RateLimiter` 限速、`FileHash`、`HashDiscovery` |
+| `src/Fidm.Core/Storage/` | `IProgressStore` 及 JSON / SQLite 两个实现、工厂、后端枚举 |
+| `src/Fidm.Core/Grab/` | `GrabOptions` `GrabPatterns` `SiteGrabber` |
+| `src/Fidm.Core/Jobs/` | `JobRegistry`：任务表、并发闸门、重启恢复，桌面与 API 共用 |
+| `src/Fidm.Cli/` | 命令行入口、`GrabCommand` |
+| `src/Fidm.Desktop/` | WPF 界面；`MainViewModel` 直接驱动 `JobRegistry`，定时轮询刷新 |
+| `src/Fidm.Api/` | Minimal API、`JobRecoveryService` |
 | `extension/` | Chrome MV3 扩展（`background.js` 为 service worker） |
 | `assets/` | Logo 源文件（`logo*.svg`）、`app.ico` 与栅格图，图标唯一来源 |
 
@@ -151,11 +151,11 @@ idm --recover | --list | --prune [天数]
 
 | 参数 | 说明 | 默认 |
 |---|---|---|
-| `-o, --output <path>` | 保存路径 | 非系统盘的 `IDM Downloads\<url 文件名>` |
+| `-o, --output <path>` | 保存路径 | 非系统盘的 `FIDM Downloads\<url 文件名>` |
 | `-c, --connections <n>` | 单文件并发连接数，1–32 | 8 |
 | `-l, --limit <KB/s>` | 全局限速，0 不限 | 0 |
 | `-r, --retries <n>` | 单段最大重试次数 | 5 |
-| `-d, --state-dir <dir>` | 状态目录 | `%LOCALAPPDATA%\IdmSb\state` |
+| `-d, --state-dir <dir>` | 状态目录 | `%LOCALAPPDATA%\FidmSb\state` |
 | `--store <sqlite\|json>` | 存储后端 | `sqlite` |
 | `--db <path>` | 库文件路径 | `<state-dir>/state.db` |
 | `-H, --hash <spec>` | 期望哈希，`sha256:<hex>` / `md5:<hex>` / 纯 hex 按长度推断 | 无 |
@@ -235,9 +235,9 @@ curl -X POST http://127.0.0.1:5279/api/downloads \
 
 | 变量 | 作用 |
 |---|---|
-| `IDM_STATE_DIR` | 覆盖状态目录 |
-| `IDM_DB` | 覆盖库文件路径 |
-| `IDM_STORE` | `sqlite` / `json` |
+| `FIDM_STATE_DIR` | 覆盖状态目录 |
+| `FIDM_DB` | 覆盖库文件路径 |
+| `FIDM_STORE` | `sqlite` / `json` |
 
 同一台机器跑多实例时用它隔离各自的库与下载目录。
 

@@ -6,5 +6,6 @@ obj/
 *.cache
 publish/
 downloads/
+.fidmstate/
 .idmstate/
 node_modules/
