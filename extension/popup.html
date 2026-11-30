@@ -8,7 +8,7 @@
 <body>
   <header>
     <span class="brand">FIDM Bridge</span>
-    <span id="status" class="pill">检测中…</span>
+    <span id="status" class="pill">浏览器直连</span>
   </header>
 
   <section class="card">
@@ -16,7 +16,7 @@
       <input id="urlInput" type="text" spellcheck="false" placeholder="粘贴下载地址">
       <button id="submitBtn" class="primary">下载</button>
     </div>
-    <div id="pageHint" class="hint"></div>
+    <div id="pageHint" class="hint">直接交给浏览器下载，无需启动任何服务</div>
   </section>
 
   <section class="card">
@@ -26,7 +26,7 @@
       <button id="grabBtn">抓取</button>
     </div>
     <div class="row between sub">
-      <span id="grabSummary">以上方地址为入口，按规则扫描站内链接</span>
+      <span id="grabSummary">以上方地址为入口，按规则扫描站内链接（无需服务）</span>
       <button id="grabDownload" class="primary" disabled>全部下载</button>
     </div>
   </section>
@@ -48,7 +48,7 @@
 
   <section class="card">
     <div class="row between sub">
-      <span>任务</span>
+      <span>本插件下载任务</span>
       <button id="refreshBtn" class="ghost">刷新</button>
     </div>
     <ul id="jobList" class="list jobs"></ul>

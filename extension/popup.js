@@ -1,4 +1,4 @@
-const API = 'http://127.0.0.1:5279';
+'use strict';
 
 const DATA_EXT = new Set([
   'zip', '7z', 'rar', 'tar', 'gz', 'bz2', 'xz', 'zst',
@@ -10,7 +10,6 @@ const DATA_EXT = new Set([
 ]);
 
 const STATE_TEXT = {
-  Pending: '排队中',
   Running: '下载中',
   Completed: '已完成',
   Failed: '失败',
@@ -40,7 +39,7 @@ async function init() {
     if (event.key === 'Enter') onSingleSubmit();
   });
 
-  await checkHealth();
+  setStatus('浏览器直连', 'ok');
 
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   activeTab = tab;
@@ -54,32 +53,10 @@ async function init() {
   setInterval(refreshJobs, 1500);
 }
 
-async function fetchJson(path, options) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4000);
-  try {
-    const response = await fetch(API + path, {
-      cache: 'no-store',
-      signal: controller.signal,
-      ...options
-    });
-    if (!response.ok) {
-      const detail = await response.text().catch(() => '');
-      throw new Error(`HTTP ${response.status} ${detail.slice(0, 140)}`);
-    }
-    return await response.json();
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function checkHealth() {
-  try {
-    await fetchJson('/api/health');
-    setConnected(true);
-  } catch {
-    setConnected(false);
-  }
+async function send(type, payload = {}) {
+  const result = await chrome.runtime.sendMessage({ type, ...payload });
+  if (!result?.ok) throw new Error(result?.error || '后台处理失败');
+  return result.data;
 }
 
 async function onSingleSubmit() {
@@ -90,10 +67,9 @@ async function onSingleSubmit() {
   }
 
   await guard(async () => {
-    const result = await chrome.runtime.sendMessage({ type: 'submit', url });
-    if (!result?.ok) throw new Error(result?.error || '提交失败');
-    el('pageHint').textContent = `已加入队列：${basename(url)}`;
-    setConnected(true);
+    const job = await send('submit', { url });
+    el('pageHint').textContent = `已开始下载：${job.file || basename(url)}`;
+    setStatus('浏览器直连', 'ok');
     await refreshJobs();
   });
 }
@@ -106,7 +82,7 @@ async function guard(action) {
     await action();
   } catch (error) {
     el('pageHint').textContent = String(error?.message || error);
-    setConnected(false);
+    setStatus('下载启动失败', 'bad');
   } finally {
     busy = false;
     el('submitBtn').disabled = false;
@@ -133,11 +109,7 @@ async function onGrab() {
   el('grabSummary').textContent = '扫描中…';
 
   try {
-    const result = await grabFetch('/api/grab', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ startUrl, patterns, maxDepth: depth })
-    });
+    const result = await send('grab', { startUrl, patterns, maxDepth: depth });
 
     grabMatches = result.matches || [];
     const stats = result.stats || {};
@@ -148,7 +120,6 @@ async function onGrab() {
 
     el('grabSummary').textContent = parts.join(' · ');
     el('grabDownload').disabled = grabMatches.length === 0;
-    setConnected(true);
   } catch (error) {
     el('grabSummary').textContent = '抓取失败：' + String(error?.message || error);
   } finally {
@@ -161,44 +132,17 @@ async function onGrabDownload() {
 
   const button = el('grabDownload');
   button.disabled = true;
-  el('grabSummary').textContent = `提交 ${grabMatches.length} 个任务…`;
+  el('grabSummary').textContent = `启动 ${grabMatches.length} 个下载…`;
 
   try {
-    const result = await fetchJson('/api/downloads/batch', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ urls: grabMatches.map((item) => item.url) })
-    });
-
-    el('grabSummary').textContent = `已受理 ${result.accepted} 个任务`;
+    const result = await send('downloadBatch', { urls: grabMatches.map((item) => item.url) });
+    const suffix = result.failed ? `，失败 ${result.failed} 个` : '';
+    el('grabSummary').textContent = `已启动 ${result.accepted} 个下载${suffix}`;
     await refreshJobs();
   } catch (error) {
     el('grabSummary').textContent = '提交失败：' + String(error?.message || error);
   } finally {
     button.disabled = false;
-  }
-}
-
-// 抓取要跑几十秒（逐页解析），不能用普通请求的 4 秒超时。
-async function grabFetch(path, options) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 90000);
-
-  try {
-    const response = await fetch(API + path, {
-      cache: 'no-store',
-      signal: controller.signal,
-      ...options
-    });
-
-    if (!response.ok) {
-      const detail = await response.text().catch(() => '');
-      throw new Error(`HTTP ${response.status} ${detail.slice(0, 140)}`);
-    }
-
-    return await response.json();
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -313,37 +257,26 @@ async function onSendSelected() {
 
   const button = el('sendSelected');
   button.disabled = true;
+  el('scanSummary').textContent = `启动 ${urls.length} 个下载…`;
 
-  let current = 0;
-  let failed = 0;
-
-  for (const url of urls) {
-    current++;
-    el('scanSummary').textContent = `提交中 ${current}/${urls.length}`;
-    try {
-      const result = await chrome.runtime.sendMessage({ type: 'submit', url });
-      if (!result?.ok) failed++;
-    } catch {
-      failed++;
-    }
+  try {
+    const result = await send('downloadBatch', { urls });
+    const suffix = result.failed ? `，失败 ${result.failed} 个` : '';
+    el('scanSummary').textContent = `已启动 ${result.accepted} 个下载${suffix}`;
+  } catch (error) {
+    el('scanSummary').textContent = '提交失败：' + String(error?.message || error);
+  } finally {
+    button.disabled = false;
+    await refreshJobs();
   }
-
-  button.disabled = false;
-  el('scanSummary').textContent = failed === 0
-    ? `已提交 ${urls.length} 个任务`
-    : `提交 ${urls.length} 个，失败 ${failed} 个`;
-
-  setConnected(failed === 0);
-  await refreshJobs();
 }
 
 async function refreshJobs() {
   try {
-    const jobs = await fetchJson('/api/downloads');
-    setConnected(true);
-    renderJobs(jobs);
+    renderJobs(await send('list'));
+    setStatus('浏览器直连', 'ok');
   } catch {
-    setConnected(false);
+    setStatus('任务读取失败', 'bad');
   }
 }
 
@@ -368,11 +301,7 @@ function renderJobs(jobs) {
     const name = document.createElement('span');
     name.className = 'name';
     name.textContent = basename(job.file);
-    name.title = job.file || job.url;
-
-    const state = document.createElement('span');
-    state.className = 'job-state ' + stateClass(job.status);
-    state.textContent = STATE_TEXT[job.status] || job.status || '';
+    name.title = job.url || job.file;
 
     const actions = document.createElement('span');
     actions.className = 'job-actions';
@@ -381,10 +310,23 @@ function renderJobs(jobs) {
       const resume = document.createElement('button');
       resume.className = 'ghost tiny';
       resume.textContent = '继续';
-      resume.title = '从上次进度接着下';
+      resume.title = '恢复这个下载';
       resume.addEventListener('click', () => onResume(job.id, resume));
       actions.appendChild(resume);
     }
+
+    if (job.status === 'Completed') {
+      const show = document.createElement('button');
+      show.className = 'ghost tiny';
+      show.textContent = '显示';
+      show.title = '在文件夹中显示';
+      show.addEventListener('click', () => onShow(job.id));
+      actions.appendChild(show);
+    }
+
+    const state = document.createElement('span');
+    state.className = 'job-state ' + stateClass(job.status);
+    state.textContent = STATE_TEXT[job.status] || job.status || '';
 
     actions.appendChild(state);
     head.append(name, actions);
@@ -400,9 +342,6 @@ function renderJobs(jobs) {
     const meta = document.createElement('div');
     meta.className = 'job-meta';
     meta.textContent = metaText(job);
-
-    const hashBadge = buildHashBadge(job);
-    if (hashBadge) meta.appendChild(hashBadge);
 
     li.append(head, track, meta);
     list.appendChild(li);
@@ -424,16 +363,15 @@ function metaText(job) {
     parts.push(`${formatBytes(job.speed)}/s`);
   }
 
-  if (job.segments > 0) parts.push(`${job.segments} 段`);
   if (job.error) parts.push(String(job.error).slice(0, 60));
 
   return parts.join('  ·  ');
 }
 
-function setConnected(ok) {
+function setStatus(text, kind) {
   const pill = el('status');
-  pill.textContent = ok ? '本地服务已连接' : '本地服务未启动';
-  pill.className = 'pill ' + (ok ? 'ok' : 'bad');
+  pill.textContent = text;
+  pill.className = 'pill ' + (kind === 'ok' ? 'ok' : 'bad');
 }
 
 function basename(value) {
@@ -480,34 +418,19 @@ function stateClass(status) {
 async function onResume(id, button) {
   button.disabled = true;
   try {
-    await fetchJson(`/api/downloads/${encodeURIComponent(id)}/resume`, { method: 'POST' });
+    await send('resume', { id });
     await refreshJobs();
   } catch (error) {
-    el('pageHint').textContent = '续传失败：' + String(error?.message || error);
+    el('pageHint').textContent = '恢复失败：' + String(error?.message || error);
   } finally {
     button.disabled = false;
   }
 }
 
-function buildHashBadge(job) {
-  if (job.hashVerified === true) {
-    return makeBadge('ok', `${String(job.expectedHash?.algorithm || 'hash').toUpperCase()} 通过`);
+async function onShow(id) {
+  try {
+    await send('show', { id });
+  } catch (error) {
+    el('pageHint').textContent = '显示失败：' + String(error?.message || error);
   }
-
-  if (job.hashVerified === false) {
-    return makeBadge('bad', '校验不通过');
-  }
-
-  if (job.expectedHash) {
-    return makeBadge('pending', '待校验');
-  }
-
-  return null;
-}
-
-function makeBadge(kind, text) {
-  const badge = document.createElement('span');
-  badge.className = 'hash-badge ' + kind;
-  badge.textContent = text;
-  return badge;
 }

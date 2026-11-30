@@ -90,9 +90,9 @@ curl http://127.0.0.1:5279/api/health
 
 1. 打开 `chrome://extensions`，开启「开发者模式」
 2. 「加载已解压的扩展程序」，选 `extension/` 目录
-3. 先启动 API 服务，再点扩展图标
+3. 直接点扩展图标即可，不需要启动 API 服务
 
-> 扩展的 `host_permissions` 写死了 `http://127.0.0.1:5279/*`，改端口必须同步改 `extension/manifest.json`，否则请求被 CORS/权限检查拦掉。
+> 扩展已改为浏览器直连：下载走 `chrome.downloads`，站内抓取在扩展后台 `fetch` + 解析 HTML，不请求 `127.0.0.1:5279`。代价是 `host_permissions` 用了 `<all_urls>`，加载时会要求「读取和更改所有网站数据」权限；若不需要站内抓取，可去掉该权限并删掉抓取功能区。
 
 ---
 
@@ -107,7 +107,7 @@ flowchart TB
         DESK[Fidm.Desktop<br/>WPF 窗口]
     end
 
-    EXT -->|fetch JSON| API
+    EXT -->|chrome.downloads| DL[浏览器下载引擎]
     API --> REG[JobRegistry<br/>任务表 + 并发闸门]
     DESK --> REG
     CLI --> ENG
@@ -141,7 +141,7 @@ flowchart TB
 | `src/Fidm.Cli/` | 命令行入口、`GrabCommand` |
 | `src/Fidm.Desktop/` | WPF 界面；`MainViewModel` 直接驱动 `JobRegistry`，定时轮询刷新 |
 | `src/Fidm.Api/` | Minimal API、`JobRecoveryService` |
-| `extension/` | Chrome MV3 扩展（`background.js` 为 service worker） |
+| `extension/` | Chrome MV3 扩展（`background.js` 为 service worker，浏览器直连下载，无 API 依赖） |
 | `assets/` | Logo 源文件（`logo*.svg`）、`app.ico` 与栅格图，图标唯一来源 |
 
 ---
@@ -298,14 +298,14 @@ curl -X POST http://127.0.0.1:5279/api/downloads \
 
 ## 浏览器扩展
 
-`extension/` 三个功能区：
+`extension/` 不依赖本地服务，四个功能区：
 
-- **下载**：输入或读取当前标签页地址，提交给本地服务；`Alt+Shift+D` 快捷键同效
-- **抓取**：填规则与深度，先干跑看命中，再「全部下载」
+- **下载**：输入或读取当前标签页地址，直接调用 `chrome.downloads.download`；`Alt+Shift+D` 快捷键同效；右键链接/图片/视频也能直接下
+- **抓取**：填规则与深度，在扩展后台 `fetch` 页面并解析 `href`/`src`，先干跑看命中，再「全部下载」（4 并发，限 120 页 / 500 个文件 / 90 秒）
 - **本页链接**：注入脚本扫描 `href`/`src`，可只筛数据类文件，勾选后批量提交
-- **任务**：轮询任务列表，停止态可点「继续」
+- **任务**：轮询 `chrome.downloads.search` 显示进度，暂停或可续传的中断任务点「继续」，完成项点「显示」定位文件
 
-MV3 的 service worker 会休眠，所以状态全靠轮询而非长连接；`activeTab` 按需授权，避开通配所有站点。
+MV3 的 service worker 会休眠，所以状态靠弹窗定时轮询而非长连接。权限说明：`downloads` 用于落盘，`activeTab` + `scripting` 用于扫描当前页，`<all_urls>` 仅用于抓取时跨域读 HTML；下载本身不需要本地服务或额外权限。
 
 ---
 
@@ -371,7 +371,7 @@ API **没有内置鉴权**，任何能连到端口的人都能提交任务、往
 
 1. 保持 `FIDM_LISTEN=127.0.0.1`，由 Nginx 反代 —— 配置见 `deploy/nginx-fidm.conf`（含 Basic Auth，并对 CORS 预检放行）
 2. 云服务器安全组只放 443，**不要放行 5279**
-3. 把 `extension/manifest.json` 的 `host_permissions` 改成你的域名
+3. 浏览器扩展已不走 API 通道，无需为它配置域名白名单（API 仍只给 CLI / 桌面端用）
 4. 磁盘配额与清理策略要自己加，否则服务器会被下满
 
 > 流量：文件只下到服务器不回传，花的是入方向流量（通常不计费）；要让文件回到本机，按文件大小计出方向流量。
@@ -429,7 +429,7 @@ segments(JobId, Seq, Start, End, Done, State, PK(JobId, Seq)) WITHOUT ROWID
 - **API 无鉴权**：当前 CORS 是 `AllowAnyOrigin`，任何网页都能 `fetch('http://127.0.0.1:5279/api/downloads')` 往本地塞任务、写文件到任意路径。仅适合本机自用；对外暴露前必须加 token + `Origin` 校验。
 - **跨进程内存表独立**：CLI 新建的任务要等 API 重启才在它的列表里出现。库是共享的，内存表不是。
 - **纯断电可能丢最后几秒进度**：靠快照间隔（2s）与末尾哈希兜底，不保证精确到最后一段。
-- **不执行 JS、不读 robots.txt**：只解析 HTML 里的 `href`/`src`。
+- **不执行 JS、不读 robots.txt**：只解析 HTML 里的 `href`/`src`；浏览器扩展同样只做静态解析，动态渲染页面请先用「扫描本页链接」。
 - **API 批量下载平铺**：不保留站点目录结构（CLI 抓取会保留）。
 - **BT 不做种**：下完即停止并释放文件句柄（否则刚下完的视频被占用打不开）。要长期做种得另开客户端。
 - **BT 限速是按任务算的**：MonoTorrent 的限速器挂在 `TorrentManager` 上，不是全局桶。HTTP 与 BT 同时跑时，两者的上限互不共享（HTTP 侧仍是全局共享桶）。

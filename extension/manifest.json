@@ -1,16 +1,16 @@
 {
   "manifest_version": 3,
   "name": "FIDM Bridge",
-  "version": "0.1.0",
-  "description": "把页面链接、图片与数据文件交给本地 FIDM 服务并行下载",
+  "version": "0.2.0",
+  "description": "无需本地服务，直接用浏览器下载当前页面、站内数据文件与选中链接",
   "permissions": [
     "contextMenus",
     "activeTab",
     "scripting",
-    "storage"
+    "downloads"
   ],
   "host_permissions": [
-    "http://127.0.0.1:5279/*"
+    "<all_urls>"
   ],
   "background": {
     "service_worker": "background.js"
@@ -34,7 +34,7 @@
       "suggested_key": {
         "default": "Alt+Shift+D"
       },
-      "description": "把当前标签页地址交给 FIDM"
+      "description": "把当前标签页地址交给浏览器下载"
     }
   }
 }
